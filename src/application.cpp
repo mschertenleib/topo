@@ -1,6 +1,13 @@
 #include "application.hpp"
 #include "unique_handle.hpp"
 
+#include <pdal/Dimension.hpp>
+#include <pdal/filters/StreamCallbackFilter.hpp>
+#include <pdal/io/CopcReader.hpp>
+#include <pdal/Options.hpp>
+#include <pdal/PointRef.hpp>
+#include <pdal/PointTable.hpp>
+
 #define GLFW_INCLUDE_GLCOREARB
 #define GLFW_INCLUDE_GLEXT
 #include <GLFW/glfw3.h>
@@ -45,6 +52,7 @@ namespace
     F(PFNGLBINDBUFFERPROC, glBindBuffer);                                      \
     F(PFNGLBUFFERDATAPROC, glBufferData);                                      \
     F(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer);                    \
+    F(PFNGLVERTEXATTRIBIPOINTERPROC, glVertexAttribIPointer);                  \
     F(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray);            \
     F(PFNGLVIEWPORTPROC, glViewport);                                          \
     F(PFNGLCLEARCOLORPROC, glClearColor);                                      \
@@ -103,6 +111,13 @@ struct Camera
     double last_mouse_y;
 };
 
+struct Vertex
+{
+    vec3 position;
+    std::uint16_t intensity;
+    std::uint8_t classification;
+};
+
 void glfw_error_callback(int error, const char *description)
 {
     std::cerr << "GLFW error " << error << ": " << description << '\n';
@@ -145,7 +160,7 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
 
     const auto file_size = std::filesystem::file_size(path);
 
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(path);
     if (!file)
     {
         throw std::runtime_error(
@@ -162,6 +177,101 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
         });
 
     return result;
+}
+
+[[nodiscard]] std::vector<Vertex>
+read_vertex_buffer_file(const std::filesystem::path &path)
+{
+    if (!std::filesystem::exists(path))
+    {
+        throw std::runtime_error(
+            std::format("File \"{}\" does not exist", path.string()));
+    }
+
+    const auto file_size = std::filesystem::file_size(path);
+
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+    {
+        throw std::runtime_error(
+            std::format("Failed to open file \"{}\"", path.string()));
+    }
+
+    assert(file_size % sizeof(Vertex) == 0);
+    std::vector<Vertex> vertices(file_size / sizeof(Vertex));
+
+    file.read(reinterpret_cast<char *>(vertices.data()),
+              static_cast<std::streamsize>(file_size));
+
+    return vertices;
+}
+
+void write_vertex_buffer_file(const std::filesystem::path &path,
+                              const std::vector<Vertex> &vertices)
+{
+    std::ofstream file(path, std::ios::binary);
+    if (!file)
+    {
+        throw std::runtime_error(std::format(
+            "Failed to open file \"{}\" for writing", path.string()));
+    }
+
+    const auto size = vertices.size() * sizeof(Vertex);
+
+    file.write(reinterpret_cast<const char *>(vertices.data()),
+               static_cast<std::streamsize>(size));
+}
+
+[[nodiscard]] std::vector<Vertex> read_copc(const char *file_path)
+{
+    pdal::CopcReader reader;
+
+    pdal::Options options;
+    options.add("filename", file_path);
+    reader.setOptions(options);
+
+    const auto info = reader.preview();
+    if (!info.valid() || !info.m_bounds.valid())
+    {
+        throw std::runtime_error("Could not retrieve COPC file information");
+    }
+
+    const auto origin_x = info.m_bounds.minx;
+    const auto origin_y = info.m_bounds.miny;
+    const auto origin_z = info.m_bounds.minz;
+
+    std::vector<Vertex> vertices;
+    vertices.reserve(static_cast<std::size_t>(info.m_pointCount));
+
+    pdal::StreamCallbackFilter callback;
+    callback.setInput(reader);
+    callback.setCallback(
+        [&](pdal::PointRef &point) -> bool
+        {
+            Vertex v {};
+
+            v.position.x = static_cast<float>(
+                point.getFieldAs<double>(pdal::Dimension::Id::X) - origin_x);
+            v.position.y = static_cast<float>(
+                point.getFieldAs<double>(pdal::Dimension::Id::Y) - origin_y);
+            v.position.z = static_cast<float>(
+                point.getFieldAs<double>(pdal::Dimension::Id::Z) - origin_z);
+            v.intensity =
+                point.getFieldAs<std::uint16_t>(pdal::Dimension::Id::Intensity);
+            v.classification = point.getFieldAs<std::uint8_t>(
+                pdal::Dimension::Id::Classification);
+
+            vertices.push_back(v);
+
+            return true;
+        });
+
+    // Process the points in fixed-size batches
+    pdal::FixedPointTable table(65536);
+    callback.prepare(table);
+    callback.execute(table);
+
+    return vertices;
 }
 
 [[nodiscard]] std::vector<vec3> load_xyz(const std::filesystem::path &path)
@@ -302,10 +412,54 @@ create_vertex_and_index_buffers(std::span<const vec3> vertices,
                  indices.data(),
                  GL_STATIC_DRAW);
 
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vec3), 0);
     glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vec3), 0);
 
     return std::tuple {std::move(vao), std::move(vbo), std::move(ibo)};
+}
+
+[[nodiscard]] auto create_vertex_buffer(std::span<const Vertex> vertices)
+{
+    GLuint vao_gl {};
+    glGenVertexArrays(1, &vao_gl);
+    Unique_handle vao(vao_gl, GL_array_deleter {glDeleteVertexArrays});
+    glBindVertexArray(vao.get());
+
+    GLuint vbo_gl {};
+    glGenBuffers(1, &vbo_gl);
+    Unique_handle vbo(vbo_gl, GL_array_deleter {glDeleteBuffers});
+    glBindBuffer(GL_ARRAY_BUFFER, vbo.get());
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizei>(vertices.size_bytes()),
+                 vertices.data(),
+                 GL_STATIC_DRAW);
+
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(
+        0,
+        3,
+        GL_FLOAT,
+        GL_FALSE,
+        sizeof(Vertex),
+        reinterpret_cast<const void *>(offsetof(Vertex, position)));
+
+    glEnableVertexAttribArray(1);
+    glVertexAttribIPointer(
+        1,
+        1,
+        GL_UNSIGNED_SHORT,
+        sizeof(Vertex),
+        reinterpret_cast<const void *>(offsetof(Vertex, intensity)));
+
+    glEnableVertexAttribArray(2);
+    glVertexAttribIPointer(
+        2,
+        1,
+        GL_UNSIGNED_BYTE,
+        sizeof(Vertex),
+        reinterpret_cast<const void *>(offsetof(Vertex, classification)));
+
+    return std::tuple {std::move(vao), std::move(vbo)};
 }
 
 [[nodiscard]] constexpr float dot(const vec3 &a, const vec3 &b) noexcept
@@ -464,6 +618,8 @@ void update_camera(GLFWwindow *window, float delta_t, Camera &camera)
 
 } // namespace
 
+#define POINT_CLOUD
+
 void run_application()
 {
     glfwSetErrorCallback(&glfw_error_callback);
@@ -483,7 +639,7 @@ void run_application()
     glfwWindowHint(GLFW_SAMPLES, 0);
 
     const Unique_handle window(
-        glfwCreateWindow(1280, 720, "Geo", nullptr, nullptr),
+        glfwCreateWindow(1280, 720, "Topo", nullptr, nullptr),
         [](GLFWwindow *w) { glfwDestroyWindow(w); });
     if (!window.has_value())
     {
@@ -500,15 +656,51 @@ void run_application()
     glDebugMessageCallback(&gl_debug_callback, nullptr);
 
     const auto program =
+#ifdef POINT_CLOUD
+        create_program("shaders/point.vert", "shaders/point.frag");
+#else
         create_program("shaders/shader.vert", "shaders/shader.frag");
-    const auto loc_view = glGetUniformLocation(program.get(), "view");
+#endif
+    const auto loc_view = glGetUniformLocation(program.get(), "u_view");
     const auto loc_projection =
-        glGetUniformLocation(program.get(), "projection");
+        glGetUniformLocation(program.get(), "u_projection");
 
     glEnable(GL_PROGRAM_POINT_SIZE);
-    // glEnable(GL_BLEND);
-    // glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_DEPTH_TEST);
+
+#ifdef POINT_CLOUD
+
+    const std::string file_name {
+        "swisssurface3d_2025_2538-1152_2056_5728.copc.laz"};
+
+    std::vector<Vertex> vertices;
+
+    const std::filesystem::path cached_vertices_file {file_name + ".bin"};
+    if (std::filesystem::exists(cached_vertices_file))
+    {
+        std::cout << std::format("Reading cached vertex buffer \"{}\"\n",
+                                 cached_vertices_file.string());
+        vertices = read_vertex_buffer_file(cached_vertices_file);
+    }
+    else
+    {
+        const auto copc_file = "../../geo_data/" + file_name;
+        std::cout << std::format("Reading COPC file \"{}\"\n", copc_file);
+        vertices = read_copc(copc_file.c_str());
+
+        std::cout << std::format("Writing cached vertex buffer to \"{}\"\n",
+                                 cached_vertices_file.string());
+        write_vertex_buffer_file(cached_vertices_file, vertices);
+    }
+
+    std::cout << "Loaded " << vertices.size() << " points, "
+              << (vertices.size() * sizeof(Vertex)) / 1'000'000 << " MB\n";
+
+    const auto [vao, vbo] = create_vertex_buffer(vertices);
+
+#else
 
     // clang-format off
     constexpr const char *files[] {
@@ -568,6 +760,8 @@ void run_application()
 
     const auto [vao, vbo, ibo] =
         create_vertex_and_index_buffers(vertices, indices);
+
+#endif
 
     if (glfwRawMouseMotionSupported())
     {
@@ -663,11 +857,14 @@ void run_application()
         glUniformMatrix4fv(loc_view, 1, GL_FALSE, view_matrix.m);
         glUniformMatrix4fv(loc_projection, 1, GL_FALSE, projection_matrix.m);
 
-        // glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(vertices.size()));
+#ifdef POINT_CLOUD
+        glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(vertices.size()));
+#else
         glDrawElements(GL_TRIANGLES,
                        static_cast<GLsizei>(indices.size()),
                        GL_UNSIGNED_INT,
                        nullptr);
+#endif
 
         glfwSwapBuffers(window.get());
 

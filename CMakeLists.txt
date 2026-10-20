@@ -33,13 +33,17 @@ CPMAddPackage(
 )
 
 
+find_package(PDAL CONFIG REQUIRED)
+
+
+
 add_executable(topo)
 target_sources(topo PRIVATE
     src/main.cpp
     src/application.cpp
 )
 target_compile_features(topo PRIVATE cxx_std_23)
-target_link_libraries(topo PRIVATE glfw)
+target_link_libraries(topo PRIVATE glfw ${PDAL_LIBRARIES})
 
 
 add_custom_target(shaders ALL
