@@ -1,12 +1,16 @@
 #include "application.hpp"
 #include "unique_handle.hpp"
 
+#include <gdal_priv.h>
+
 #include <pdal/Dimension.hpp>
 #include <pdal/filters/StreamCallbackFilter.hpp>
 #include <pdal/io/CopcReader.hpp>
+#include <pdal/io/LasReader.hpp>
 #include <pdal/Options.hpp>
 #include <pdal/PointRef.hpp>
 #include <pdal/PointTable.hpp>
+#include <pdal/StageFactory.hpp>
 
 #define GLFW_INCLUDE_GLCOREARB
 #define GLFW_INCLUDE_GLEXT
@@ -28,47 +32,55 @@
 namespace
 {
 
-#define ENUMERATE_GL_FUNCTIONS(F)                                              \
-    F(PFNGLENABLEPROC, glEnable);                                              \
-    F(PFNGLDEBUGMESSAGECALLBACKPROC, glDebugMessageCallback);                  \
-    F(PFNGLCREATESHADERPROC, glCreateShader);                                  \
-    F(PFNGLDELETESHADERPROC, glDeleteShader);                                  \
-    F(PFNGLSHADERSOURCEPROC, glShaderSource);                                  \
-    F(PFNGLCOMPILESHADERPROC, glCompileShader);                                \
-    F(PFNGLGETSHADERIVPROC, glGetShaderiv);                                    \
-    F(PFNGLGETSHADERINFOLOGPROC, glGetShaderInfoLog);                          \
-    F(PFNGLCREATEPROGRAMPROC, glCreateProgram);                                \
-    F(PFNGLDELETEPROGRAMPROC, glDeleteProgram);                                \
-    F(PFNGLATTACHSHADERPROC, glAttachShader);                                  \
-    F(PFNGLLINKPROGRAMPROC, glLinkProgram);                                    \
-    F(PFNGLGETPROGRAMIVPROC, glGetProgramiv);                                  \
-    F(PFNGLGETPROGRAMINFOLOGPROC, glGetProgramInfoLog);                        \
-    F(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation);                      \
-    F(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays);                            \
-    F(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays);                      \
-    F(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray);                            \
-    F(PFNGLGENBUFFERSPROC, glGenBuffers);                                      \
-    F(PFNGLDELETEBUFFERSPROC, glDeleteBuffers);                                \
-    F(PFNGLBINDBUFFERPROC, glBindBuffer);                                      \
-    F(PFNGLBUFFERDATAPROC, glBufferData);                                      \
-    F(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer);                    \
-    F(PFNGLVERTEXATTRIBIPOINTERPROC, glVertexAttribIPointer);                  \
-    F(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray);            \
-    F(PFNGLVIEWPORTPROC, glViewport);                                          \
-    F(PFNGLCLEARCOLORPROC, glClearColor);                                      \
-    F(PFNGLCLEARPROC, glClear);                                                \
-    F(PFNGLUSEPROGRAMPROC, glUseProgram);                                      \
-    F(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv);                          \
-    F(PFNGLDRAWARRAYSPROC, glDrawArrays);                                      \
-    F(PFNGLDRAWELEMENTSPROC, glDrawElements);                                  \
-    F(PFNGLBLENDFUNCPROC, glBlendFunc);                                        \
-    F(PFNGLDEPTHMASKPROC, glDepthMask);
+#define ENUMERATE_GL_FUNCTIONS(X)                                              \
+    X(PFNGLENABLEPROC, glEnable)                                               \
+    X(PFNGLDEBUGMESSAGECALLBACKPROC, glDebugMessageCallback)                   \
+    X(PFNGLCREATESHADERPROC, glCreateShader)                                   \
+    X(PFNGLDELETESHADERPROC, glDeleteShader)                                   \
+    X(PFNGLSHADERSOURCEPROC, glShaderSource)                                   \
+    X(PFNGLCOMPILESHADERPROC, glCompileShader)                                 \
+    X(PFNGLGETSHADERIVPROC, glGetShaderiv)                                     \
+    X(PFNGLGETSHADERINFOLOGPROC, glGetShaderInfoLog)                           \
+    X(PFNGLCREATEPROGRAMPROC, glCreateProgram)                                 \
+    X(PFNGLDELETEPROGRAMPROC, glDeleteProgram)                                 \
+    X(PFNGLATTACHSHADERPROC, glAttachShader)                                   \
+    X(PFNGLLINKPROGRAMPROC, glLinkProgram)                                     \
+    X(PFNGLGETPROGRAMIVPROC, glGetProgramiv)                                   \
+    X(PFNGLGETPROGRAMINFOLOGPROC, glGetProgramInfoLog)                         \
+    X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation)                       \
+    X(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays)                             \
+    X(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays)                       \
+    X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray)                             \
+    X(PFNGLGENBUFFERSPROC, glGenBuffers)                                       \
+    X(PFNGLDELETEBUFFERSPROC, glDeleteBuffers)                                 \
+    X(PFNGLBINDBUFFERPROC, glBindBuffer)                                       \
+    X(PFNGLBUFFERDATAPROC, glBufferData)                                       \
+    X(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer)                     \
+    X(PFNGLVERTEXATTRIBIPOINTERPROC, glVertexAttribIPointer)                   \
+    X(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray)             \
+    X(PFNGLVIEWPORTPROC, glViewport)                                           \
+    X(PFNGLCLEARCOLORPROC, glClearColor)                                       \
+    X(PFNGLCLEARPROC, glClear)                                                 \
+    X(PFNGLUSEPROGRAMPROC, glUseProgram)                                       \
+    X(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv)                           \
+    X(PFNGLDRAWARRAYSPROC, glDrawArrays)                                       \
+    X(PFNGLDRAWELEMENTSPROC, glDrawElements)                                   \
+    X(PFNGLBLENDFUNCPROC, glBlendFunc)                                         \
+    X(PFNGLDEPTHMASKPROC, glDepthMask)                                         \
+    X(PFNGLCREATETEXTURESPROC, glCreateTextures)                               \
+    X(PFNGLDELETETEXTURESPROC, glDeleteTextures)                               \
+    X(PFNGLTEXTURESTORAGE2DPROC, glTextureStorage2D)                           \
+    X(PFNGLTEXTURESUBIMAGE2DPROC, glTextureSubImage2D)                         \
+    X(PFNGLTEXTUREPARAMETERIPROC, glTextureParameteri)                         \
+    X(PFNGLGENERATETEXTUREMIPMAPPROC, glGenerateTextureMipmap)                 \
+    X(PFNGLBINDTEXTUREUNITPROC, glBindTextureUnit)                             \
+    X(PFNGLPIXELSTOREIPROC, glPixelStorei)                                     \
+    X(PFNGLGETINTEGERVPROC, glGetIntegerv)                                     \
+    X(PFNGLPROGRAMUNIFORM3FPROC, glProgramUniform3f)
 
-// clang-format off
-#define DECLARE_GL_FUNCTION(type, name) type name {nullptr}
-// clang-format on
-
+#define DECLARE_GL_FUNCTION(type, name) type name {nullptr};
 ENUMERATE_GL_FUNCTIONS(DECLARE_GL_FUNCTION)
+#undef DECLARE_GL_FUNCTION
 
 struct GL_deleter
 {
@@ -127,7 +139,7 @@ void load_gl_functions()
 {
 #define LOAD_GL_FUNCTION(type, name)                                           \
     name = reinterpret_cast<type>(glfwGetProcAddress(#name));                  \
-    assert(name != nullptr)
+    assert(name != nullptr);
 
     ENUMERATE_GL_FUNCTIONS(LOAD_GL_FUNCTION)
 
@@ -222,18 +234,29 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
                static_cast<std::streamsize>(size));
 }
 
-[[nodiscard]] std::vector<Vertex> read_copc(const char *file_path)
+[[nodiscard]] std::vector<Vertex> read_point_cloud(const char *file_path)
 {
-    pdal::CopcReader reader;
+    const auto driver = pdal::StageFactory::inferReaderDriver(file_path);
+    if (driver.empty())
+    {
+        throw std::runtime_error("Could not infer reader");
+    }
+
+    pdal::StageFactory factory;
+    auto *const reader = factory.createStage(driver);
+    if (reader == nullptr)
+    {
+        throw std::runtime_error("Could not create reader");
+    }
 
     pdal::Options options;
     options.add("filename", file_path);
-    reader.setOptions(options);
+    reader->setOptions(options);
 
-    const auto info = reader.preview();
+    const auto info = reader->preview();
     if (!info.valid() || !info.m_bounds.valid())
     {
-        throw std::runtime_error("Could not retrieve COPC file information");
+        throw std::runtime_error("Could not retrieve file information");
     }
 
     const auto origin_x = info.m_bounds.minx;
@@ -244,7 +267,7 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
     vertices.reserve(static_cast<std::size_t>(info.m_pointCount));
 
     pdal::StreamCallbackFilter callback;
-    callback.setInput(reader);
+    callback.setInput(*reader);
     callback.setCallback(
         [&](pdal::PointRef &point) -> bool
         {
@@ -266,12 +289,130 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
             return true;
         });
 
-    // Process the points in fixed-size batches
+    // Process in batches
     pdal::FixedPointTable table(65536);
     callback.prepare(table);
     callback.execute(table);
 
     return vertices;
+}
+
+[[nodiscard]] auto load_orthophoto(const char *file_path)
+{
+    const GDALDatasetUniquePtr dataset(
+        GDALDataset::Open(file_path, GDAL_OF_RASTER | GDAL_OF_READONLY));
+    if (!dataset)
+    {
+        throw std::runtime_error("Could not open orthophoto");
+    }
+
+    const auto width = dataset->GetRasterXSize();
+    const auto height = dataset->GetRasterYSize();
+
+    // FIXME: the texture coordinate mapping could be either:
+    // - simplified: if we know the geometry and orthophoto coincide exactly,
+    //   the whole the whole uv transformation simplifies and we don't need the
+    //   geotransform
+    // - made correct for more diverse files: currently, the origin shift of the
+    //   geometry and orthophoto are assumed to coincide, and we would probably
+    //   need to consider scaling too
+
+    // Affine geographic transformation and its inverse
+    double gt[6] {};
+    double inv_gt[6] {};
+    if (dataset->GetGeoTransform(gt) != CE_None ||
+        !GDALInvGeoTransform(gt, inv_gt))
+    {
+        throw std::runtime_error("Invalid orthophoto geotransform");
+    }
+
+    // Local XY -> normalized texture coordinates
+    const vec3 uv_row0 {static_cast<float>(inv_gt[1] / width),
+                        static_cast<float>(inv_gt[2] / width),
+                        0.0f};
+    const vec3 uv_row1 {static_cast<float>(inv_gt[4] / height),
+                        static_cast<float>(inv_gt[5] / height),
+                        1.0f};
+
+    // Identify the RGB bands
+    int bands[3] {};
+    for (int i {1}; i <= dataset->GetRasterCount(); ++i)
+    {
+        switch (dataset->GetRasterBand(i)->GetColorInterpretation())
+        {
+        case GCI_RedBand: bands[0] = i; break;
+        case GCI_GreenBand: bands[1] = i; break;
+        case GCI_BlueBand: bands[2] = i; break;
+        default: break;
+        }
+    }
+    if (!bands[0] || !bands[1] || !bands[2])
+    {
+        throw std::runtime_error("Expected an RGB orthophoto");
+    }
+
+    GLint max_texture_size {};
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
+    if (width > max_texture_size || height > max_texture_size)
+    {
+        throw std::runtime_error("Orthophoto exceeds maximum texture size");
+    }
+
+    std::vector<std::uint8_t> pixels(
+        static_cast<std::size_t>(width * height * 3));
+    if (dataset->RasterIO(GF_Read,
+                          0,
+                          0,
+                          width,
+                          height,
+                          pixels.data(),
+                          width,
+                          height,
+                          GDT_Byte,
+                          3,
+                          bands,
+                          3,
+                          static_cast<GSpacing>(width) * 3,
+                          1,
+                          nullptr) != CE_None)
+    {
+        throw std::runtime_error("Could not read orthophoto");
+    }
+
+    GLuint texture_gl {};
+    glCreateTextures(GL_TEXTURE_2D, 1, &texture_gl);
+    Unique_handle texture(texture_gl, GL_array_deleter {glDeleteTextures});
+
+    const auto levels = static_cast<GLsizei>(
+        std::bit_width(static_cast<unsigned int>(std::max(width, height))));
+
+    glTextureStorage2D(texture.get(), levels, GL_RGB8, width, height);
+
+    GLint unpack_alignment {};
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpack_alignment);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+    glTextureSubImage2D(texture.get(),
+                        0,
+                        0,
+                        0,
+                        width,
+                        height,
+                        GL_RGB,
+                        GL_UNSIGNED_BYTE,
+                        pixels.data());
+
+    glPixelStorei(GL_UNPACK_ALIGNMENT, unpack_alignment);
+
+    glGenerateTextureMipmap(texture.get());
+
+    glTextureParameteri(
+        texture.get(), GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTextureParameteri(texture.get(), GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTextureParameteri(texture.get(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTextureParameteri(texture.get(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    return std::tuple {std::move(texture), uv_row0, uv_row1};
 }
 
 [[nodiscard]] std::vector<vec3> load_xyz(const std::filesystem::path &path)
@@ -670,14 +811,39 @@ void run_application()
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_DEPTH_TEST);
 
+    GDALAllRegister();
+
+    constexpr auto orthophoto_file =
+        "../../geo_data/swissimage-dop10_2023_2538-1152_0.1_2056.tif";
+    const auto [orthophoto, uv_row0, uv_row1] =
+        load_orthophoto(orthophoto_file);
+
+    glBindTextureUnit(0, orthophoto.get());
+    glProgramUniform3f(program.get(),
+                       glGetUniformLocation(program.get(), "u_uv_row0"),
+                       uv_row0.x,
+                       uv_row0.y,
+                       uv_row0.z);
+    glProgramUniform3f(program.get(),
+                       glGetUniformLocation(program.get(), "u_uv_row1"),
+                       uv_row1.x,
+                       uv_row1.y,
+                       uv_row1.z);
+
 #ifdef POINT_CLOUD
 
-    const std::string file_name {
-        "swisssurface3d_2025_2538-1152_2056_5728.copc.laz"};
+    constexpr auto file_name =
+#if 1
+        "swisssurface3d_2025_2538-1152_2056_5728.copc.laz";
+    //"swisssurface3d_2024_2513-1160_2056_5728.copc.laz";
+#else
+        "2594_1114.las";
+#endif
 
     std::vector<Vertex> vertices;
 
-    const std::filesystem::path cached_vertices_file {file_name + ".bin"};
+    const std::filesystem::path cached_vertices_file {std::string {file_name} +
+                                                      ".bin"};
     if (std::filesystem::exists(cached_vertices_file))
     {
         std::cout << std::format("Reading cached vertex buffer \"{}\"\n",
@@ -686,9 +852,10 @@ void run_application()
     }
     else
     {
-        const auto copc_file = "../../geo_data/" + file_name;
-        std::cout << std::format("Reading COPC file \"{}\"\n", copc_file);
-        vertices = read_copc(copc_file.c_str());
+        const auto copc_file = "../../geo_data/" + std::string {file_name};
+        std::cout << std::format("Reading point cloud file \"{}\"\n",
+                                 copc_file);
+        vertices = read_point_cloud(copc_file.c_str());
 
         std::cout << std::format("Writing cached vertex buffer to \"{}\"\n",
                                  cached_vertices_file.string());

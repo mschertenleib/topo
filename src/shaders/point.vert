@@ -4,8 +4,12 @@ layout (location = 0) in vec3 a_position;
 layout (location = 1) in uint a_intensity;
 layout (location = 2) in uint a_classification;
 
+layout (binding = 0) uniform sampler2D u_orthophoto;
+
 uniform mat4 u_view;
 uniform mat4 u_projection;
+uniform vec3 u_uv_row0;
+uniform vec3 u_uv_row1;
 
 out vec3 v_color;
 
@@ -35,7 +39,16 @@ void main()
     const float view_height = 720;
     gl_PointSize = clamp(world_size * u_projection[1][1] * view_height / (2.0 * gl_Position.w), 1.0, 100.0);
 
+#if 0
     const vec3 base_color = class_color(a_classification);
     const float intensity = float(a_intensity) / 65536.0;
     v_color = base_color * intensity;
+#else
+    const vec3 p = vec3(a_position.xy, 1.0);
+    const vec2 uv = vec2(
+        dot(u_uv_row0, p),
+        dot(u_uv_row1, p)
+    );
+    v_color = textureLod(u_orthophoto, uv, 0.0).rgb;
+#endif
 }
