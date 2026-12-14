@@ -76,7 +76,7 @@ set(gcc_warnings
     -Wduplicated-cond
     -Wduplicated-branches
     -Wlogical-op
-    -Wswitch-enum
+    -Wswitch
 )
 if (CMAKE_CXX_COMPILER_ID MATCHES ".*Clang")
     target_compile_options(topo PRIVATE ${clang_warnings})

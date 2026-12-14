@@ -415,55 +415,83 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
     return std::tuple {std::move(texture), uv_row0, uv_row1};
 }
 
-[[nodiscard]] std::vector<vec3> load_xyz(const std::filesystem::path &path)
+[[nodiscard]] auto load_height_field(const char *file_path)
 {
-    const auto data = read_file(path);
-
-    const char *p {data.data()};
-    const char *const end {p + data.size()};
-
-    const auto next_line = [end] [[nodiscard]] (const char *ptr) noexcept
+    const GDALDatasetUniquePtr dataset {
+        GDALDataset::Open(file_path, GDAL_OF_RASTER | GDAL_OF_READONLY)};
+    if (!dataset)
     {
-        while (ptr < end && *ptr != '\n')
-            ++ptr;
-        if (ptr < end)
-            ++ptr;
-        return ptr;
-    };
-
-    // Skip header
-    p = next_line(p);
-
-    std::vector<vec3> points;
-
-    const auto line_length = next_line(p) - p;
-    const auto data_length = end - p;
-    const auto num_lines = data_length / line_length;
-    points.reserve(static_cast<std::size_t>(num_lines));
-
-    while (p < end)
-    {
-        float x {};
-        const auto [px, ecx] = std::from_chars(p, end, x);
-        p = px + 1; // Skip space
-
-        float y {};
-        const auto [py, ecy] = std::from_chars(p, end, y);
-        p = py + 1; // Skip space
-
-        float z {};
-        const auto [pz, ecz] = std::from_chars(p, end, z);
-        p = pz;
-
-        points.emplace_back(x, y, z);
-
-        if (p < end && *p == '\r')
-            ++p;
-        if (p < end && *p == '\n')
-            ++p;
+        throw std::runtime_error("Could not open height field");
     }
 
-    return points;
+    const auto nx = static_cast<std::uint32_t>(dataset->GetRasterXSize());
+    const auto ny = static_cast<std::uint32_t>(dataset->GetRasterYSize());
+
+    double gt[6] {};
+    if (dataset->GetGeoTransform(gt) != CE_None)
+    {
+        throw std::runtime_error("Could not retrieve geotransform");
+    }
+
+    auto *const band = dataset->GetRasterBand(1);
+    if (!band)
+    {
+        throw std::runtime_error("Missing elevation band");
+    }
+
+    std::vector<vec3> vertices(static_cast<std::size_t>(nx * ny));
+
+    // Read elevations into the z components
+    if (band->RasterIO(GF_Read,
+                       0,
+                       0,
+                       static_cast<int>(nx),
+                       static_cast<int>(ny),
+                       &vertices.front().z,
+                       static_cast<int>(nx),
+                       static_cast<int>(ny),
+                       GDT_Float32,
+                       sizeof(vec3),
+                       static_cast<GSpacing>(nx) * sizeof(vec3),
+                       nullptr) != CE_None)
+    {
+        throw std::runtime_error("Could not read elevations");
+    }
+
+    const auto scale = static_cast<float>(band->GetScale());
+    const auto offset = static_cast<float>(band->GetOffset());
+
+    int has_nodata {};
+    const auto nodata = static_cast<float>(band->GetNoDataValue(&has_nodata));
+
+    float min_z {std::numeric_limits<float>::infinity()};
+    for (auto &vertex : vertices)
+    {
+        if (!std::isfinite(vertex.z) || (has_nodata && vertex.z == nodata))
+        {
+            throw std::runtime_error("Invalid elevation sample");
+        }
+
+        vertex.z = static_cast<float>(vertex.z * scale + offset);
+        min_z = std::min(min_z, vertex.z);
+    }
+
+    const auto dx = static_cast<float>(gt[1]);
+    const auto dy = static_cast<float>(-gt[5]);
+    for (std::uint32_t y {0}; y < ny; ++y)
+    {
+        const auto py = (static_cast<float>(ny - y) - 0.5f) * dy;
+
+        for (std::uint32_t x {0}; x < nx; ++x)
+        {
+            auto &vertex = vertices[y * nx + x];
+            vertex.x = (static_cast<float>(x) + 0.5f) * dx;
+            vertex.y = py;
+            vertex.z -= min_z;
+        }
+    }
+
+    return std::tuple {std::move(vertices), nx, ny};
 }
 
 [[nodiscard]] auto create_shader(GLenum type, const char *source)
@@ -759,8 +787,6 @@ void update_camera(GLFWwindow *window, float delta_t, Camera &camera)
 
 } // namespace
 
-#define POINT_CLOUD
-
 void run_application()
 {
     glfwSetErrorCallback(&glfw_error_callback);
@@ -796,8 +822,39 @@ void run_application()
     glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
     glDebugMessageCallback(&gl_debug_callback, nullptr);
 
+#define TILE           0
+#define POINT_CLOUD    1
+#define TERRAIN_HEIGHT 0
+
+    constexpr std::array orthophoto_files {
+        "swissimage-dop10_2023_2538-1152_0.1_2056.tif",
+        "swissimage-dop10_2023_2513-1160_0.1_2056.tif",
+        "swissimage-dop10_2023_2594-1114_0.1_2056.tif"};
+    constexpr auto orthophoto_file = orthophoto_files[TILE];
+#if POINT_CLOUD
+    constexpr std::array point_cloud_files {
+        "swisssurface3d_2025_2538-1152_2056_5728.copc.laz",
+        "swisssurface3d_2024_2513-1160_2056_5728.copc.laz",
+        "swisssurface3d_2021_2594-1114_2056_5728.las"};
+    constexpr auto point_cloud_file = point_cloud_files[TILE];
+#elif TERRAIN_HEIGHT
+    constexpr std::array height_files {
+        "swissalti3d_2021_2538-1152_0.5_2056_5728.tif",
+        "swissalti3d_2021_2513-1160_0.5_2056_5728.tif",
+        "swissalti3d_2024_2594-1114_0.5_2056_5728.tif"};
+    constexpr auto height_file = height_files[TILE];
+#else
+    constexpr std::array height_files {
+        "swisssurface3d-raster_2025_2538-1152_0.5_2056_5728.tif",
+        "swisssurface3d-raster_2024_2513-1160_0.5_2056_5728.tif",
+        "swisssurface3d-raster_2021_2594-1114_0.5_2056_5728.tif"};
+    constexpr auto height_file = height_files[TILE];
+#endif
+
+    constexpr auto folder = "../../geo_data/";
+
     const auto program =
-#ifdef POINT_CLOUD
+#if POINT_CLOUD
         create_program("shaders/point.vert", "shaders/point.frag");
 #else
         create_program("shaders/shader.vert", "shaders/shader.frag");
@@ -813,10 +870,9 @@ void run_application()
 
     GDALAllRegister();
 
-    constexpr auto orthophoto_file =
-        "../../geo_data/swissimage-dop10_2023_2538-1152_0.1_2056.tif";
+    const auto orthophoto_path = std::format("{}{}", folder, orthophoto_file);
     const auto [orthophoto, uv_row0, uv_row1] =
-        load_orthophoto(orthophoto_file);
+        load_orthophoto(orthophoto_path.c_str());
 
     glBindTextureUnit(0, orthophoto.get());
     glProgramUniform3f(program.get(),
@@ -830,20 +886,12 @@ void run_application()
                        uv_row1.y,
                        uv_row1.z);
 
-#ifdef POINT_CLOUD
-
-    constexpr auto file_name =
-#if 1
-        "swisssurface3d_2025_2538-1152_2056_5728.copc.laz";
-    //"swisssurface3d_2024_2513-1160_2056_5728.copc.laz";
-#else
-        "2594_1114.las";
-#endif
+#if POINT_CLOUD
 
     std::vector<Vertex> vertices;
 
-    const std::filesystem::path cached_vertices_file {std::string {file_name} +
-                                                      ".bin"};
+    const std::filesystem::path cached_vertices_file {
+        std::string {point_cloud_file} + ".bin"};
     if (std::filesystem::exists(cached_vertices_file))
     {
         std::cout << std::format("Reading cached vertex buffer \"{}\"\n",
@@ -852,7 +900,8 @@ void run_application()
     }
     else
     {
-        const auto copc_file = "../../geo_data/" + std::string {file_name};
+        const auto copc_file =
+            "../../geo_data/" + std::string {point_cloud_file};
         std::cout << std::format("Reading point cloud file \"{}\"\n",
                                  copc_file);
         vertices = read_point_cloud(copc_file.c_str());
@@ -869,41 +918,9 @@ void run_application()
 
 #else
 
-    // clang-format off
-    constexpr const char *files[] {
-        "../../geo_data/SWISSALTI3D_0.5_XYZ_CHLV95_LN02_2538_1152.xyz",
-        "../../geo_data/swissSURFACE3D_Raster_0.5_xyz_CHLV95_LN02_2538_1152.xyz",
-        "../../geo_data/swissSURFACE3D_Raster_0.5_xyz_CHLV95_LN02_2532_1152.xyz",
-        "../../geo_data/swissSURFACE3D_Raster_0.5_xyz_CHLV95_LN02_2513_1160.xyz",
-        "../../geo_data/swissSURFACE3D_Raster_0.5_xyz_CHLV95_LN02_2572_1116.xyz",
-        "../../geo_data/swissSURFACE3D_Raster_0.5_xyz_CHLV95_LN02_2622_1110.xyz",
-        "../../geo_data/swissSURFACE3D_Raster_0.5_xyz_CHLV95_LN02_2622_1111.xyz"};
-    // clang-format on
-    constexpr auto file = files[1];
+    const auto height_path = std::format("{}{}", folder, height_file);
+    const auto [vertices, nx, ny] = load_height_field(height_path.c_str());
 
-    auto vertices = load_xyz(file);
-
-    float min_x {std::numeric_limits<float>::infinity()};
-    float min_y {std::numeric_limits<float>::infinity()};
-    float min_z {std::numeric_limits<float>::infinity()};
-    for (const auto &vertex : vertices)
-    {
-        if (vertex.x < min_x)
-            min_x = vertex.x;
-        if (vertex.y < min_y)
-            min_y = vertex.y;
-        if (vertex.z < min_z)
-            min_z = vertex.z;
-    }
-    for (auto &vertex : vertices)
-    {
-        vertex.x -= min_x;
-        vertex.y -= min_y;
-        vertex.z -= min_z;
-    }
-
-    const auto nx = static_cast<std::uint32_t>(std::sqrt(vertices.size()));
-    const auto ny = nx;
     std::vector<std::uint32_t> indices;
     indices.reserve((nx - 1) * (ny - 1) * 6);
     for (std::uint32_t y {0}; y < ny - 1; ++y)
@@ -1024,7 +1041,7 @@ void run_application()
         glUniformMatrix4fv(loc_view, 1, GL_FALSE, view_matrix.m);
         glUniformMatrix4fv(loc_projection, 1, GL_FALSE, projection_matrix.m);
 
-#ifdef POINT_CLOUD
+#if POINT_CLOUD
         glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(vertices.size()));
 #else
         glDrawElements(GL_TRIANGLES,
