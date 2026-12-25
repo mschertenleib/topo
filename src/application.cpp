@@ -2,6 +2,7 @@
 #include "unique_handle.hpp"
 
 #include <gdal_priv.h>
+#include <ogrsf_frmts.h>
 
 #include <pdal/Dimension.hpp>
 #include <pdal/filters/StreamCallbackFilter.hpp>
@@ -311,7 +312,7 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
 
     // FIXME: the texture coordinate mapping could be either:
     // - simplified: if we know the geometry and orthophoto coincide exactly,
-    //   the whole the whole uv transformation simplifies and we don't need the
+    //   the whole uv transformation simplifies and we don't need the
     //   geotransform
     // - made correct for more diverse files: currently, the origin shift of the
     //   geometry and orthophoto are assumed to coincide, and we would probably
@@ -413,6 +414,75 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
     glTextureParameteri(texture.get(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     return std::tuple {std::move(texture), uv_row0, uv_row1};
+}
+
+void load_buildings_layer(GDALDataset &dataset, const char *name)
+{
+    auto *const layer = dataset.GetLayerByName(name);
+    if (!layer)
+    {
+        throw std::runtime_error(
+            std::format("Missing buildings layer \"{}\"", name));
+    }
+
+    std::uint32_t multipolygon_count {0};
+    std::uint32_t polygon_count {0};
+    std::uint32_t tin_count {0};
+    std::uint32_t triangle_count {0};
+    for (const auto &feature : *layer)
+    {
+        const auto *const geometry = feature->GetGeometryRef();
+        if (!geometry || geometry->IsEmpty())
+        {
+            continue;
+        }
+
+        switch (wkbFlatten(geometry->getGeometryType()))
+        {
+        case wkbMultiPolygon:
+        {
+            ++multipolygon_count;
+            for (const OGRPolygon *const polygon : *geometry->toMultiPolygon())
+            {
+                // process *polygon
+                ++polygon_count;
+            }
+            break;
+        }
+        case wkbTIN:
+        {
+            ++tin_count;
+            for (const OGRTriangle *const triangle :
+                 *geometry->toTriangulatedSurface())
+            {
+                // process *triangle
+                ++triangle_count;
+            }
+            break;
+        }
+        default: throw std::runtime_error("Unexpected geometry type");
+        }
+    }
+
+    std::cout << std::format("Buildings layer \"{}\":\n", name)
+              << std::format("  {} multipolygons, {} polygons\n",
+                             multipolygon_count,
+                             polygon_count)
+              << std::format(
+                     "  {} TINs, {} triangles\n", tin_count, triangle_count);
+}
+
+void load_buildings(const char *file_path)
+{
+    const GDALDatasetUniquePtr dataset(
+        GDALDataset::Open(file_path, GDAL_OF_VECTOR | GDAL_OF_READONLY));
+    if (!dataset)
+    {
+        throw std::runtime_error("Failed to open geodatabase");
+    }
+
+    load_buildings_layer(*dataset, "Roof");
+    load_buildings_layer(*dataset, "Wall");
 }
 
 [[nodiscard]] auto load_height_field(const char *file_path)
@@ -823,29 +893,33 @@ void run_application()
     glDebugMessageCallback(&gl_debug_callback, nullptr);
 
 #define TILE           0
-#define POINT_CLOUD    1
-#define TERRAIN_HEIGHT 0
+#define POINT_CLOUD    0
+#define TERRAIN_HEIGHT 1
 
     constexpr std::array orthophoto_files {
         "swissimage-dop10_2023_2538-1152_0.1_2056.tif",
+        "swissimage-dop10_2023_2537-1152_0.1_2056.tif",
         "swissimage-dop10_2023_2513-1160_0.1_2056.tif",
         "swissimage-dop10_2023_2594-1114_0.1_2056.tif"};
     constexpr auto orthophoto_file = orthophoto_files[TILE];
 #if POINT_CLOUD
     constexpr std::array point_cloud_files {
         "swisssurface3d_2025_2538-1152_2056_5728.copc.laz",
+        "swisssurface3d_2025_2537-1152_2056_5728.copc.laz",
         "swisssurface3d_2024_2513-1160_2056_5728.copc.laz",
         "swisssurface3d_2021_2594-1114_2056_5728.las"};
     constexpr auto point_cloud_file = point_cloud_files[TILE];
 #elif TERRAIN_HEIGHT
     constexpr std::array height_files {
         "swissalti3d_2021_2538-1152_0.5_2056_5728.tif",
+        "swissalti3d_2021_2537-1152_0.5_2056_5728.tif",
         "swissalti3d_2021_2513-1160_0.5_2056_5728.tif",
         "swissalti3d_2024_2594-1114_0.5_2056_5728.tif"};
     constexpr auto height_file = height_files[TILE];
 #else
     constexpr std::array height_files {
         "swisssurface3d-raster_2025_2538-1152_0.5_2056_5728.tif",
+        "swisssurface3d-raster_2025_2537-1152_0.5_2056_5728.tif",
         "swisssurface3d-raster_2024_2513-1160_0.5_2056_5728.tif",
         "swisssurface3d-raster_2021_2594-1114_0.5_2056_5728.tif"};
     constexpr auto height_file = height_files[TILE];
@@ -885,6 +959,10 @@ void run_application()
                        uv_row1.x,
                        uv_row1.y,
                        uv_row1.z);
+
+    const auto buildings_path =
+        std::format("{}{}", folder, "swissBUILDINGS3D_3-0_1243-14.gdb");
+    load_buildings(buildings_path.c_str());
 
 #if POINT_CLOUD
 
