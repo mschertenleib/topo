@@ -1,5 +1,6 @@
 #include "application.hpp"
 #include "unique_handle.hpp"
+#include "vec.hpp"
 
 #include <gdal_priv.h>
 #include <ogrsf_frmts.h>
@@ -99,13 +100,6 @@ struct GL_array_deleter
     {
         destroy(1, &handle);
     }
-};
-
-struct vec3
-{
-    float x;
-    float y;
-    float z;
 };
 
 struct mat4
@@ -416,7 +410,12 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
     return std::tuple {std::move(texture), uv_row0, uv_row1};
 }
 
-void load_buildings_layer(GDALDataset &dataset, const char *name)
+[[nodiscard]] auto load_buildings_layer(GDALDataset &dataset,
+                                        const char *name,
+                                        std::vector<vec3> &vertices,
+                                        double offset_x,
+                                        double offset_y,
+                                        double offset_z)
 {
     auto *const layer = dataset.GetLayerByName(name);
     if (!layer)
@@ -429,6 +428,7 @@ void load_buildings_layer(GDALDataset &dataset, const char *name)
     std::uint32_t polygon_count {0};
     std::uint32_t tin_count {0};
     std::uint32_t triangle_count {0};
+
     for (const auto &feature : *layer)
     {
         const auto *const geometry = feature->GetGeometryRef();
@@ -444,8 +444,18 @@ void load_buildings_layer(GDALDataset &dataset, const char *name)
             ++multipolygon_count;
             for (const OGRPolygon *const polygon : *geometry->toMultiPolygon())
             {
-                // process *polygon
                 ++polygon_count;
+
+                const auto *const ring = polygon->getExteriorRing();
+                if (!ring)
+                {
+                    continue;
+                }
+                if (ring->getNumPoints() != 4 &&
+                    polygon->getNumInteriorRings() != 0)
+                {
+                    throw std::runtime_error("Unexpected polygon");
+                }
             }
             break;
         }
@@ -455,8 +465,16 @@ void load_buildings_layer(GDALDataset &dataset, const char *name)
             for (const OGRTriangle *const triangle :
                  *geometry->toTriangulatedSurface())
             {
-                // process *triangle
                 ++triangle_count;
+
+                const auto *const ring = triangle->getExteriorRing();
+                for (int i {0}; i < 3; ++i)
+                {
+                    vertices.emplace_back(
+                        static_cast<float>(ring->getX(i) - offset_x),
+                        static_cast<float>(ring->getY(i) - offset_y),
+                        static_cast<float>(ring->getZ(i) - offset_z));
+                }
             }
             break;
         }
@@ -472,7 +490,7 @@ void load_buildings_layer(GDALDataset &dataset, const char *name)
                      "  {} TINs, {} triangles\n", tin_count, triangle_count);
 }
 
-void load_buildings(const char *file_path)
+[[nodiscard]] auto load_buildings(const char *file_path)
 {
     const GDALDatasetUniquePtr dataset(
         GDALDataset::Open(file_path, GDAL_OF_VECTOR | GDAL_OF_READONLY));
@@ -481,8 +499,47 @@ void load_buildings(const char *file_path)
         throw std::runtime_error("Failed to open geodatabase");
     }
 
-    load_buildings_layer(*dataset, "Roof");
-    load_buildings_layer(*dataset, "Wall");
+    OGREnvelope bounds {};
+    for (const char *name : {"Wall", "Roof"})
+    {
+        auto *const layer = dataset->GetLayerByName(name);
+        OGREnvelope extent {};
+        if (layer && layer->GetExtent(&extent) == OGRERR_NONE)
+        {
+            bounds.Merge(extent);
+        }
+    }
+    const auto offset_x = bounds.MinX;
+    const auto offset_y = bounds.MinY;
+    double offset_z {0.0};
+
+    std::vector<vec3> vertices;
+    load_buildings_layer(
+        *dataset, "Wall", vertices, offset_x, offset_y, offset_z);
+    load_buildings_layer(
+        *dataset, "Roof", vertices, offset_x, offset_y, offset_z);
+
+    GLuint vao_gl {};
+    glGenVertexArrays(1, &vao_gl);
+    Unique_handle vao(vao_gl, GL_array_deleter {glDeleteVertexArrays});
+    glBindVertexArray(vao.get());
+
+    GLuint vbo_gl {};
+    glGenBuffers(1, &vbo_gl);
+    Unique_handle vbo(vbo_gl, GL_array_deleter {glDeleteBuffers});
+    glBindBuffer(GL_ARRAY_BUFFER, vbo.get());
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizei>(vertices.size() * sizeof(vec3)),
+                 vertices.data(),
+                 GL_STATIC_DRAW);
+
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vec3), 0);
+
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    return std::tuple {std::move(vao), std::move(vbo), vertices.size()};
 }
 
 [[nodiscard]] auto load_height_field(const char *file_path)
@@ -701,39 +758,11 @@ create_vertex_and_index_buffers(std::span<const vec3> vertices,
     return std::tuple {std::move(vao), std::move(vbo)};
 }
 
-[[nodiscard]] constexpr float dot(const vec3 &a, const vec3 &b) noexcept
-{
-    return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-
-[[nodiscard]] constexpr vec3 cross(const vec3 &a, const vec3 &b) noexcept
-{
-    return {
-        a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
-}
-
-[[nodiscard]] float norm(const vec3 &v) noexcept
-{
-    return std::sqrt(dot(v, v));
-}
-
-[[nodiscard]] vec3 normalize(const vec3 &v) noexcept
-{
-    const auto length = norm(v);
-    if (length == 0.0f)
-    {
-        return {0.0f, 0.0f, 0.0f};
-    }
-    const auto inv_length = 1.0f / length;
-    return {v.x * inv_length, v.y * inv_length, v.z * inv_length};
-}
-
 [[nodiscard]] vec3 camera_forward(float yaw, float pitch) noexcept
 {
     const auto cos_pitch = std::cos(pitch);
-    return normalize({cos_pitch * std::cos(yaw),
-                      cos_pitch * std::sin(yaw),
-                      std::sin(pitch)});
+    return normalize(vec3 {
+        cos_pitch * std::cos(yaw), cos_pitch * std::sin(yaw), std::sin(pitch)});
 }
 
 [[nodiscard]] mat4 make_view_matrix(const vec3 &position,
@@ -962,7 +991,14 @@ void run_application()
 
     const auto buildings_path =
         std::format("{}{}", folder, "swissBUILDINGS3D_3-0_1243-14.gdb");
-    load_buildings(buildings_path.c_str());
+    const auto [buildings_vao, buildings_vbo, buildings_vertex_count] =
+        load_buildings(buildings_path.c_str());
+    const auto buildings_program =
+        create_program("shaders/buildings.vert", "shaders/buildings.frag");
+    const auto loc_buildings_view =
+        glGetUniformLocation(buildings_program.get(), "u_view");
+    const auto loc_buildings_projection =
+        glGetUniformLocation(buildings_program.get(), "u_projection");
 
 #if POINT_CLOUD
 
@@ -1119,6 +1155,7 @@ void run_application()
         glUniformMatrix4fv(loc_view, 1, GL_FALSE, view_matrix.m);
         glUniformMatrix4fv(loc_projection, 1, GL_FALSE, projection_matrix.m);
 
+        glBindVertexArray(vao.get());
 #if POINT_CLOUD
         glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(vertices.size()));
 #else
@@ -1127,6 +1164,14 @@ void run_application()
                        GL_UNSIGNED_INT,
                        nullptr);
 #endif
+
+        glUseProgram(buildings_program.get());
+        glUniformMatrix4fv(loc_buildings_view, 1, GL_FALSE, view_matrix.m);
+        glUniformMatrix4fv(
+            loc_buildings_projection, 1, GL_FALSE, projection_matrix.m);
+        glBindVertexArray(buildings_vao.get());
+        glDrawArrays(
+            GL_TRIANGLES, 0, static_cast<GLsizei>(buildings_vertex_count));
 
         glfwSwapBuffers(window.get());
 
