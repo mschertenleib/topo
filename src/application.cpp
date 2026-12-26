@@ -447,14 +447,20 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
                 ++polygon_count;
 
                 const auto *const ring = polygon->getExteriorRing();
-                if (!ring)
-                {
-                    continue;
-                }
-                if (ring->getNumPoints() != 4 &&
+                // A polygon with an exterior ring of 4 points and without
+                // interior holes is just a triangle (the starting point of the
+                // ring is also included at the end)
+                if (ring->getNumPoints() != 4 ||
                     polygon->getNumInteriorRings() != 0)
                 {
                     throw std::runtime_error("Unexpected polygon");
+                }
+                for (int i {0}; i < 3; ++i)
+                {
+                    vertices.emplace_back(
+                        static_cast<float>(ring->getX(i) - offset_x),
+                        static_cast<float>(ring->getY(i) - offset_y),
+                        static_cast<float>(ring->getZ(i) - offset_z));
                 }
             }
             break;
@@ -514,10 +520,19 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
     double offset_z {0.0};
 
     std::vector<vec3> vertices;
+#if 1
     load_buildings_layer(
         *dataset, "Wall", vertices, offset_x, offset_y, offset_z);
     load_buildings_layer(
         *dataset, "Roof", vertices, offset_x, offset_y, offset_z);
+#else
+    load_buildings_layer(
+        *dataset, "Roof_solid", vertices, offset_x, offset_y, offset_z);
+    load_buildings_layer(
+        *dataset, "Building_solid", vertices, offset_x, offset_y, offset_z);
+#endif
+
+    std::cout << std::format("Total triangles: {}\n", vertices.size() / 3);
 
     GLuint vao_gl {};
     glGenVertexArrays(1, &vao_gl);
