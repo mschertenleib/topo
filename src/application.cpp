@@ -78,7 +78,10 @@ namespace
     X(PFNGLBINDTEXTUREUNITPROC, glBindTextureUnit)                             \
     X(PFNGLPIXELSTOREIPROC, glPixelStorei)                                     \
     X(PFNGLGETINTEGERVPROC, glGetIntegerv)                                     \
-    X(PFNGLPROGRAMUNIFORM3FPROC, glProgramUniform3f)
+    X(PFNGLPROGRAMUNIFORM3FPROC, glProgramUniform3f)                           \
+    X(PFNGLCLIPCONTROLPROC, glClipControl)                                     \
+    X(PFNGLDEPTHFUNCPROC, glDepthFunc)                                         \
+    X(PFNGLCLEARDEPTHPROC, glClearDepth)
 
 #define DECLARE_GL_FUNCTION(type, name) type name {nullptr};
 ENUMERATE_GL_FUNCTIONS(DECLARE_GL_FUNCTION)
@@ -834,12 +837,12 @@ create_vertex_and_index_buffers(std::span<const vec3> vertices,
 
     result.m[8] = 0.0f;
     result.m[9] = 0.0f;
-    result.m[10] = -1.0f;
+    result.m[10] = 0.0f;
     result.m[11] = -1.0f;
 
     result.m[12] = 0.0f;
     result.m[13] = 0.0f;
-    result.m[14] = -2.0f * near_plane;
+    result.m[14] = near_plane;
     result.m[15] = 0.0f;
 
     return result;
@@ -869,25 +872,24 @@ void update_camera(GLFWwindow *window, float delta_t, Camera &camera)
 
     const auto delta = camera.speed * delta_t;
 
+    // FIXME: to have a uniformly correct speed, movement controls should first
+    // orient the velocity vector, then only update position as the last step.
+
     if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
     {
-        camera.position.x += forward_xy.x * delta;
-        camera.position.y += forward_xy.y * delta;
+        camera.position += forward_xy * delta;
     }
     if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
     {
-        camera.position.x -= forward_xy.x * delta;
-        camera.position.y -= forward_xy.y * delta;
+        camera.position -= forward_xy * delta;
     }
     if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
     {
-        camera.position.x += right.x * delta;
-        camera.position.y += right.y * delta;
+        camera.position += right * delta;
     }
     if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
     {
-        camera.position.x -= right.x * delta;
-        camera.position.y -= right.y * delta;
+        camera.position -= right * delta;
     }
     if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS)
     {
@@ -984,7 +986,11 @@ void run_application()
     glEnable(GL_PROGRAM_POINT_SIZE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glClearDepth(0.0);
 
     GDALAllRegister();
 

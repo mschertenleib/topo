@@ -2,355 +2,406 @@
 #define VEC_HPP
 
 #include <cmath>
+#include <concepts>
+#include <cstdint>
 
-template <unsigned int N>
+template <typename T, unsigned int N>
+    requires std::is_arithmetic_v<T>
 struct vec;
 
-using vec2 = vec<2>;
-using vec3 = vec<3>;
-using vec4 = vec<4>;
+using vec2 = vec<float, 2>;
+using vec3 = vec<float, 3>;
+using vec4 = vec<float, 4>;
+using dvec2 = vec<double, 2>;
+using dvec3 = vec<double, 3>;
+using dvec4 = vec<double, 4>;
+using ivec2 = vec<std::int32_t, 2>;
+using ivec3 = vec<std::int32_t, 3>;
+using ivec4 = vec<std::int32_t, 4>;
 
-template <>
-struct vec<2>
+template <typename T>
+struct vec<T, 2>
 {
-    float x;
-    float y;
+    T x;
+    T y;
 
     [[nodiscard]] constexpr bool
-    operator==(const vec2 &) const noexcept = default;
+    operator==(const vec<T, 2> &) const noexcept = default;
     [[nodiscard]] constexpr bool
-    operator!=(const vec2 &) const noexcept = default;
+    operator!=(const vec<T, 2> &) const noexcept = default;
 };
 
-template <>
-struct vec<3>
+template <typename T>
+struct vec<T, 3>
 {
-    float x;
-    float y;
-    float z;
+    T x;
+    T y;
+    T z;
 
     [[nodiscard]] constexpr bool
-    operator==(const vec3 &) const noexcept = default;
+    operator==(const vec<T, 3> &) const noexcept = default;
     [[nodiscard]] constexpr bool
-    operator!=(const vec3 &) const noexcept = default;
+    operator!=(const vec<T, 3> &) const noexcept = default;
 };
 
-template <>
-struct vec<4>
+template <typename T>
+struct vec<T, 4>
 {
-    float x;
-    float y;
-    float z;
-    float w;
+    T x;
+    T y;
+    T z;
+    T w;
 
     [[nodiscard]] constexpr bool
-    operator==(const vec4 &) const noexcept = default;
+    operator==(const vec<T, 4> &) const noexcept = default;
     [[nodiscard]] constexpr bool
-    operator!=(const vec4 &) const noexcept = default;
+    operator!=(const vec<T, 4> &) const noexcept = default;
 };
 
-[[nodiscard]] constexpr vec2 operator+(const vec2 &v) noexcept
+template <typename T, unsigned int N>
+[[nodiscard]] constexpr vec<T, N> operator+(const vec<T, N> &v) noexcept
 {
     return v;
 }
 
-[[nodiscard]] constexpr vec2 operator-(const vec2 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator-(const vec<T, 2> &v) noexcept
 {
     return {-v.x, -v.y};
 }
 
-[[nodiscard]] constexpr vec2 operator+(const vec2 &u, const vec2 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator+(const vec<T, 2> &u,
+                                            const vec<T, 2> &v) noexcept
 {
     return {u.x + v.x, u.y + v.y};
 }
 
-[[nodiscard]] constexpr vec2 operator-(const vec2 &u, const vec2 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator-(const vec<T, 2> &u,
+                                            const vec<T, 2> &v) noexcept
 {
     return {u.x - v.x, u.y - v.y};
 }
 
-[[nodiscard]] constexpr vec2 operator*(const vec2 &u, const vec2 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator*(const vec<T, 2> &u,
+                                            const vec<T, 2> &v) noexcept
 {
     return {u.x * v.x, u.y * v.y};
 }
 
-[[nodiscard]] constexpr vec2 operator/(const vec2 &u, const vec2 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator/(const vec<T, 2> &u,
+                                            const vec<T, 2> &v) noexcept
 {
     return {u.x / v.x, u.y / v.y};
 }
 
-[[nodiscard]] constexpr vec2 operator+(const vec2 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator+(const vec<T, 2> &v, T s) noexcept
 {
-    return {v.x + f, v.y + f};
+    return {v.x + s, v.y + s};
 }
 
-[[nodiscard]] constexpr vec2 operator-(const vec2 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator-(const vec<T, 2> &v, T s) noexcept
 {
-    return {v.x - f, v.y - f};
+    return {v.x - s, v.y - s};
 }
 
-[[nodiscard]] constexpr vec2 operator*(const vec2 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator*(const vec<T, 2> &v, T s) noexcept
 {
-    return {v.x * f, v.y * f};
+    return {v.x * s, v.y * s};
 }
 
-[[nodiscard]] constexpr vec2 operator/(const vec2 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator/(const vec<T, 2> &v, T s) noexcept
 {
-    return {v.x / f, v.y / f};
+    return {v.x / s, v.y / s};
 }
 
-[[nodiscard]] constexpr vec2 operator+(float f, const vec2 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator+(T s, const vec<T, 2> &v) noexcept
 {
-    return {f + v.x, f + v.y};
+    return {s + v.x, s + v.y};
 }
 
-[[nodiscard]] constexpr vec2 operator-(float f, const vec2 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator-(T s, const vec<T, 2> &v) noexcept
 {
-    return {f - v.x, f - v.y};
+    return {s - v.x, s - v.y};
 }
 
-[[nodiscard]] constexpr vec2 operator*(float f, const vec2 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator*(T s, const vec<T, 2> &v) noexcept
 {
-    return {f * v.x, f * v.y};
+    return {s * v.x, s * v.y};
 }
 
-[[nodiscard]] constexpr vec2 operator/(float f, const vec2 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 2> operator/(T s, const vec<T, 2> &v) noexcept
 {
-    return {f / v.x, f / v.y};
+    return {s / v.x, s / v.y};
 }
 
-[[nodiscard]] constexpr vec3 operator+(const vec3 &v) noexcept
-{
-    return v;
-}
-
-[[nodiscard]] constexpr vec3 operator-(const vec3 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator-(const vec<T, 3> &v) noexcept
 {
     return {-v.x, -v.y, -v.z};
 }
 
-[[nodiscard]] constexpr vec3 operator+(const vec3 &u, const vec3 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator+(const vec<T, 3> &u,
+                                            const vec<T, 3> &v) noexcept
 {
     return {u.x + v.x, u.y + v.y, u.z + v.z};
 }
 
-[[nodiscard]] constexpr vec3 operator-(const vec3 &u, const vec3 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator-(const vec<T, 3> &u,
+                                            const vec<T, 3> &v) noexcept
 {
     return {u.x - v.x, u.y - v.y, u.z - v.z};
 }
 
-[[nodiscard]] constexpr vec3 operator*(const vec3 &u, const vec3 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator*(const vec<T, 3> &u,
+                                            const vec<T, 3> &v) noexcept
 {
     return {u.x * v.x, u.y * v.y, u.z * v.z};
 }
 
-[[nodiscard]] constexpr vec3 operator/(const vec3 &u, const vec3 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator/(const vec<T, 3> &u,
+                                            const vec<T, 3> &v) noexcept
 {
     return {u.x / v.x, u.y / v.y, u.z / v.z};
 }
 
-[[nodiscard]] constexpr vec3 operator+(const vec3 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator+(const vec<T, 3> &v, T s) noexcept
 {
-    return {v.x + f, v.y + f, v.z + f};
+    return {v.x + s, v.y + s, v.z + s};
 }
 
-[[nodiscard]] constexpr vec3 operator-(const vec3 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator-(const vec<T, 3> &v, T s) noexcept
 {
-    return {v.x - f, v.y - f, v.z - f};
+    return {v.x - s, v.y - s, v.z - s};
 }
 
-[[nodiscard]] constexpr vec3 operator*(const vec3 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator*(const vec<T, 3> &v, T s) noexcept
 {
-    return {v.x * f, v.y * f, v.z * f};
+    return {v.x * s, v.y * s, v.z * s};
 }
 
-[[nodiscard]] constexpr vec3 operator/(const vec3 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator/(const vec<T, 3> &v, T s) noexcept
 {
-    return {v.x / f, v.y / f, v.z / f};
+    return {v.x / s, v.y / s, v.z / s};
 }
 
-[[nodiscard]] constexpr vec3 operator+(float f, const vec3 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator+(T s, const vec<T, 3> &v) noexcept
 {
-    return {f + v.x, f + v.y, f + v.z};
+    return {s + v.x, s + v.y, s + v.z};
 }
 
-[[nodiscard]] constexpr vec3 operator-(float f, const vec3 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator-(T s, const vec<T, 3> &v) noexcept
 {
-    return {f - v.x, f - v.y, f - v.z};
+    return {s - v.x, s - v.y, s - v.z};
 }
 
-[[nodiscard]] constexpr vec3 operator*(float f, const vec3 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator*(T s, const vec<T, 3> &v) noexcept
 {
-    return {f * v.x, f * v.y, f * v.z};
+    return {s * v.x, s * v.y, s * v.z};
 }
 
-[[nodiscard]] constexpr vec3 operator/(float f, const vec3 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> operator/(T s, const vec<T, 3> &v) noexcept
 {
-    return {f / v.x, f / v.y, f / v.z};
+    return {s / v.x, s / v.y, s / v.z};
 }
 
-[[nodiscard]] constexpr vec4 operator+(const vec4 &v) noexcept
-{
-    return v;
-}
-
-[[nodiscard]] constexpr vec4 operator-(const vec4 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator-(const vec<T, 4> &v) noexcept
 {
     return {-v.x, -v.y, -v.z, -v.w};
 }
 
-[[nodiscard]] constexpr vec4 operator+(const vec4 &u, const vec4 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator+(const vec<T, 4> &u,
+                                            const vec<T, 4> &v) noexcept
 {
     return {u.x + v.x, u.y + v.y, u.z + v.z, u.w + v.w};
 }
 
-[[nodiscard]] constexpr vec4 operator-(const vec4 &u, const vec4 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator-(const vec<T, 4> &u,
+                                            const vec<T, 4> &v) noexcept
 {
     return {u.x - v.x, u.y - v.y, u.z - v.z, u.w - v.w};
 }
 
-[[nodiscard]] constexpr vec4 operator*(const vec4 &u, const vec4 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator*(const vec<T, 4> &u,
+                                            const vec<T, 4> &v) noexcept
 {
     return {u.x * v.x, u.y * v.y, u.z * v.z, u.w * v.w};
 }
 
-[[nodiscard]] constexpr vec4 operator/(const vec4 &u, const vec4 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator/(const vec<T, 4> &u,
+                                            const vec<T, 4> &v) noexcept
 {
     return {u.x / v.x, u.y / v.y, u.z / v.z, u.w / v.w};
 }
 
-[[nodiscard]] constexpr vec4 operator+(const vec4 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator+(const vec<T, 4> &v, T s) noexcept
 {
-    return {v.x + f, v.y + f, v.z + f, v.w + f};
+    return {v.x + s, v.y + s, v.z + s, v.w + s};
 }
 
-[[nodiscard]] constexpr vec4 operator-(const vec4 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator-(const vec<T, 4> &v, T s) noexcept
 {
-    return {v.x - f, v.y - f, v.z - f, v.w - f};
+    return {v.x - s, v.y - s, v.z - s, v.w - s};
 }
 
-[[nodiscard]] constexpr vec4 operator*(const vec4 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator*(const vec<T, 4> &v, T s) noexcept
 {
-    return {v.x * f, v.y * f, v.z * f, v.w * f};
+    return {v.x * s, v.y * s, v.z * s, v.w * s};
 }
 
-[[nodiscard]] constexpr vec4 operator/(const vec4 &v, float f) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator/(const vec<T, 4> &v, T s) noexcept
 {
-    return {v.x / f, v.y / f, v.z / f, v.w / f};
+    return {v.x / s, v.y / s, v.z / s, v.w / s};
 }
 
-[[nodiscard]] constexpr vec4 operator+(float f, const vec4 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator+(T s, const vec<T, 4> &v) noexcept
 {
-    return {f + v.x, f + v.y, f + v.z, f + v.w};
+    return {s + v.x, s + v.y, s + v.z, s + v.w};
 }
 
-[[nodiscard]] constexpr vec4 operator-(float f, const vec4 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator-(T s, const vec<T, 4> &v) noexcept
 {
-    return {f - v.x, f - v.y, f - v.z, f - v.w};
+    return {s - v.x, s - v.y, s - v.z, s - v.w};
 }
 
-[[nodiscard]] constexpr vec4 operator*(float f, const vec4 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator*(T s, const vec<T, 4> &v) noexcept
 {
-    return {f * v.x, f * v.y, f * v.z, f * v.w};
+    return {s * v.x, s * v.y, s * v.z, s * v.w};
 }
 
-[[nodiscard]] constexpr vec4 operator/(float f, const vec4 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 4> operator/(T s, const vec<T, 4> &v) noexcept
 {
-    return {f / v.x, f / v.y, f / v.z, f / v.w};
+    return {s / v.x, s / v.y, s / v.z, s / v.w};
 }
 
-template <unsigned int N>
-constexpr vec<N> &operator+=(vec<N> &u, const vec<N> &v) noexcept
+template <typename T, unsigned int N>
+constexpr vec<T, N> &operator+=(vec<T, N> &u, const vec<T, N> &v) noexcept
 {
     u = u + v;
     return u;
 }
 
-template <unsigned int N>
-constexpr vec<N> &operator-=(vec<N> &u, const vec<N> &v) noexcept
+template <typename T, unsigned int N>
+constexpr vec<T, N> &operator-=(vec<T, N> &u, const vec<T, N> &v) noexcept
 {
     u = u - v;
     return u;
 }
 
-template <unsigned int N>
-constexpr vec<N> &operator*=(vec<N> &u, const vec<N> &v) noexcept
+template <typename T, unsigned int N>
+constexpr vec<T, N> &operator*=(vec<T, N> &u, const vec<T, N> &v) noexcept
 {
     u = u * v;
     return u;
 }
 
-template <unsigned int N>
-constexpr vec<N> &operator/=(vec<N> &u, const vec<N> &v) noexcept
+template <typename T, unsigned int N>
+constexpr vec<T, N> &operator/=(vec<T, N> &u, const vec<T, N> &v) noexcept
 {
     u = u / v;
     return u;
 }
 
-template <unsigned int N>
-constexpr vec<N> &operator+=(vec<N> &v, float f) noexcept
+template <typename T, unsigned int N>
+constexpr vec<T, N> &operator+=(vec<T, N> &v, T s) noexcept
 {
-    v = v + f;
+    v = v + s;
     return v;
 }
 
-template <unsigned int N>
-constexpr vec<N> &operator-=(vec<N> &v, float f) noexcept
+template <typename T, unsigned int N>
+constexpr vec<T, N> &operator-=(vec<T, N> &v, T s) noexcept
 {
-    v = v - f;
+    v = v - s;
     return v;
 }
 
-template <unsigned int N>
-constexpr vec<N> &operator*=(vec<N> &v, float f) noexcept
+template <typename T, unsigned int N>
+constexpr vec<T, N> &operator*=(vec<T, N> &v, T s) noexcept
 {
-    v = v * f;
+    v = v * s;
     return v;
 }
 
-template <unsigned int N>
-constexpr vec<N> &operator/=(vec<N> &v, float f) noexcept
+template <typename T, unsigned int N>
+constexpr vec<T, N> &operator/=(vec<T, N> &v, T s) noexcept
 {
-    v = v / f;
+    v = v / s;
     return v;
 }
 
-[[nodiscard]] constexpr float dot(const vec2 &u, const vec2 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr T dot(const vec<T, 2> &u, const vec<T, 2> &v) noexcept
 {
     return u.x * v.x + u.y * v.y;
 }
 
-[[nodiscard]] constexpr float dot(const vec3 &u, const vec3 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr T dot(const vec<T, 3> &u, const vec<T, 3> &v) noexcept
 {
     return u.x * v.x + u.y * v.y + u.z * v.z;
 }
 
-[[nodiscard]] constexpr float dot(const vec4 &u, const vec4 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr T dot(const vec<T, 4> &u, const vec<T, 4> &v) noexcept
 {
     return u.x * v.x + u.y * v.y + u.z * v.z + u.w * v.w;
 }
 
-[[nodiscard]] constexpr float cross(const vec2 &u, const vec2 &v) noexcept
-{
-    return u.x * v.y - u.y * v.x;
-}
-
-[[nodiscard]] constexpr vec3 cross(const vec3 &u, const vec3 &v) noexcept
+template <typename T>
+[[nodiscard]] constexpr vec<T, 3> cross(const vec<T, 3> &u,
+                                        const vec<T, 3> &v) noexcept
 {
     return {
         u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
 }
 
-template <unsigned int N>
-[[nodiscard]] inline float norm(const vec<N> &v) noexcept
+template <std::floating_point T, unsigned int N>
+[[nodiscard]] inline T norm(const vec<T, N> &v) noexcept
 {
     return std::sqrt(dot(v, v));
 }
 
-template <unsigned int N>
-[[nodiscard]] inline vec<N> normalize(const vec<N> &v) noexcept
+template <std::floating_point T, unsigned int N>
+[[nodiscard]] inline vec<T, N> normalize(const vec<T, N> &v) noexcept
 {
-    return v * (1.0f / norm(v));
+    return v * (T(1.0) / norm(v));
 }
 
 #endif
