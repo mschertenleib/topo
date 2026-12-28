@@ -11,7 +11,7 @@ void main()
     const vec3 normal = normalize(cross(dx, dy));
     if (abs(normal.z) < 0.1)
     {
-        frag_color = vec4(1.0, 1.0, 1.0, 1.0);
+        frag_color = vec4(0.75, 0.75, 0.75, 1.0);
     }
     else
     {

@@ -5,15 +5,6 @@
 #include <gdal_priv.h>
 #include <ogrsf_frmts.h>
 
-#include <pdal/Dimension.hpp>
-#include <pdal/filters/StreamCallbackFilter.hpp>
-#include <pdal/io/CopcReader.hpp>
-#include <pdal/io/LasReader.hpp>
-#include <pdal/Options.hpp>
-#include <pdal/PointRef.hpp>
-#include <pdal/PointTable.hpp>
-#include <pdal/StageFactory.hpp>
-
 #define GLFW_INCLUDE_GLCOREARB
 #define GLFW_INCLUDE_GLEXT
 #include <GLFW/glfw3.h>
@@ -112,7 +103,7 @@ struct mat4
 
 struct Camera
 {
-    vec3 position;
+    vec3f position;
     float yaw;
     float pitch;
     float sensitivity;
@@ -121,11 +112,10 @@ struct Camera
     double last_mouse_y;
 };
 
-struct Vertex
+struct Tile
 {
-    vec3 position;
-    std::uint16_t intensity;
-    std::uint8_t classification;
+    vec2i origin; // Absolute LV95 meters
+    vec2i extent; // LV95 meters
 };
 
 void glfw_error_callback(int error, const char *description)
@@ -168,6 +158,12 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
             std::format("File \"{}\" does not exist", path.string()));
     }
 
+    if (!std::filesystem::is_regular_file(path))
+    {
+        throw std::runtime_error(
+            std::format("File \"{}\" is not a regular file", path.string()));
+    }
+
     const auto file_size = std::filesystem::file_size(path);
 
     std::ifstream file(path);
@@ -189,110 +185,142 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
     return result;
 }
 
-[[nodiscard]] std::vector<Vertex>
-read_vertex_buffer_file(const std::filesystem::path &path)
+[[nodiscard]] auto load_height_field(const char *file_path)
 {
-    if (!std::filesystem::exists(path))
+    const GDALDatasetUniquePtr dataset {
+        GDALDataset::Open(file_path, GDAL_OF_RASTER | GDAL_OF_READONLY)};
+    if (!dataset)
     {
         throw std::runtime_error(
-            std::format("File \"{}\" does not exist", path.string()));
+            std::format("Could not open height field \"{}\"", file_path));
     }
 
-    const auto file_size = std::filesystem::file_size(path);
-
-    std::ifstream file(path, std::ios::binary);
-    if (!file)
-    {
-        throw std::runtime_error(
-            std::format("Failed to open file \"{}\"", path.string()));
-    }
-
-    assert(file_size % sizeof(Vertex) == 0);
-    std::vector<Vertex> vertices(file_size / sizeof(Vertex));
-
-    file.read(reinterpret_cast<char *>(vertices.data()),
-              static_cast<std::streamsize>(file_size));
-
-    return vertices;
-}
-
-void write_vertex_buffer_file(const std::filesystem::path &path,
-                              const std::vector<Vertex> &vertices)
-{
-    std::ofstream file(path, std::ios::binary);
-    if (!file)
+    auto *const band = dataset->GetRasterBand(1);
+    if (!band)
     {
         throw std::runtime_error(std::format(
-            "Failed to open file \"{}\" for writing", path.string()));
+            "Missing elevation band in height field \"{}\"", file_path));
     }
 
-    const auto size = vertices.size() * sizeof(Vertex);
+    const auto size_x = static_cast<std::uint32_t>(dataset->GetRasterXSize());
+    const auto size_y = static_cast<std::uint32_t>(dataset->GetRasterYSize());
+    std::vector<vec3f> vertices(size_x * size_y);
 
-    file.write(reinterpret_cast<const char *>(vertices.data()),
-               static_cast<std::streamsize>(size));
-}
-
-[[nodiscard]] std::vector<Vertex> read_point_cloud(const char *file_path)
-{
-    const auto driver = pdal::StageFactory::inferReaderDriver(file_path);
-    if (driver.empty())
+    // Read elevations into the z components
+    if (band->RasterIO(GF_Read,
+                       0,
+                       0,
+                       static_cast<int>(size_x),
+                       static_cast<int>(size_y),
+                       &vertices.front().z,
+                       static_cast<int>(size_x),
+                       static_cast<int>(size_y),
+                       GDT_Float32,
+                       sizeof(vec3f),
+                       static_cast<GSpacing>(size_x) * sizeof(vec3f),
+                       nullptr) != CE_None)
     {
-        throw std::runtime_error("Could not infer reader");
+        throw std::runtime_error(
+            std::format("Failed to read height values from height field \"{}\"",
+                        file_path));
     }
 
-    pdal::StageFactory factory;
-    auto *const reader = factory.createStage(driver);
-    if (reader == nullptr)
+    double gt[6] {};
+    if (dataset->GetGeoTransform(gt) != CE_None)
     {
-        throw std::runtime_error("Could not create reader");
+        throw std::runtime_error(std::format(
+            "Failed to retrieve geotransform from height field \"{}\"",
+            file_path));
     }
 
-    pdal::Options options;
-    options.add("filename", file_path);
-    reader->setOptions(options);
-
-    const auto info = reader->preview();
-    if (!info.valid() || !info.m_bounds.valid())
+    const auto scale = static_cast<float>(band->GetScale());
+    const auto offset = static_cast<float>(band->GetOffset());
+    for (auto &vertex : vertices)
     {
-        throw std::runtime_error("Could not retrieve file information");
+        vertex.z = vertex.z * scale + offset;
     }
 
-    const auto origin_x = info.m_bounds.minx;
-    const auto origin_y = info.m_bounds.miny;
-    const auto origin_z = info.m_bounds.minz;
+    const auto dx = static_cast<float>(gt[1]);
+    const auto dy = static_cast<float>(-gt[5]);
 
-    std::vector<Vertex> vertices;
-    vertices.reserve(static_cast<std::size_t>(info.m_pointCount));
+    // FIXME, and actually this might be backwards: what we really want is
+    // simply a way to ask for a specific tile
+    vec2d spacing {gt[1], -gt[5]};
+    // gt[0] is min X (west), gt[3] is max Y (north)
+    vec2d min {gt[0], gt[3] + static_cast<double>(size_y) * gt[5]};
+    vec2d extent {size_x * gt[1], -static_cast<double>(size_y) * gt[5]};
+    std::cout << std::format("geotransform:\n  spacing = {{{}, {}}}\n  min = "
+                             "{{{}, {}}}\n  extent = {{{}, {}}}\n",
+                             spacing.x,
+                             spacing.y,
+                             min.x,
+                             min.y,
+                             extent.x,
+                             extent.y);
 
-    pdal::StreamCallbackFilter callback;
-    callback.setInput(*reader);
-    callback.setCallback(
-        [&](pdal::PointRef &point) -> bool
+    for (std::uint32_t y {0}; y < size_y; ++y)
+    {
+        const auto py = (static_cast<float>(size_y - y) - 0.5f) * dy;
+
+        for (std::uint32_t x {0}; x < size_x; ++x)
         {
-            Vertex v {};
+            auto &vertex = vertices[y * size_x + x];
+            vertex.x = (static_cast<float>(x) + 0.5f) * dx;
+            vertex.y = py;
+        }
+    }
 
-            v.position.x = static_cast<float>(
-                point.getFieldAs<double>(pdal::Dimension::Id::X) - origin_x);
-            v.position.y = static_cast<float>(
-                point.getFieldAs<double>(pdal::Dimension::Id::Y) - origin_y);
-            v.position.z = static_cast<float>(
-                point.getFieldAs<double>(pdal::Dimension::Id::Z) - origin_z);
-            v.intensity =
-                point.getFieldAs<std::uint16_t>(pdal::Dimension::Id::Intensity);
-            v.classification = point.getFieldAs<std::uint8_t>(
-                pdal::Dimension::Id::Classification);
+    std::vector<std::uint32_t> indices;
+    indices.reserve((size_x - 1) * (size_y - 1) * 6);
+    for (std::uint32_t y {0}; y < size_y - 1; ++y)
+    {
+        for (std::uint32_t x {0}; x < size_x - 1; ++x)
+        {
+            const auto tl = y * size_x + x;
+            const auto tr = y * size_x + x + 1;
+            const auto bl = (y + 1) * size_x + x;
+            const auto br = (y + 1) * size_x + x + 1;
 
-            vertices.push_back(v);
+            indices.push_back(tl);
+            indices.push_back(bl);
+            indices.push_back(tr);
 
-            return true;
-        });
+            indices.push_back(tr);
+            indices.push_back(bl);
+            indices.push_back(br);
+        }
+    }
 
-    // Process in batches
-    pdal::FixedPointTable table(65536);
-    callback.prepare(table);
-    callback.execute(table);
+    GLuint vao_gl {};
+    glGenVertexArrays(1, &vao_gl);
+    Unique_handle vao(vao_gl, GL_array_deleter {glDeleteVertexArrays});
+    glBindVertexArray(vao.get());
 
-    return vertices;
+    GLuint vbo_gl {};
+    glGenBuffers(1, &vbo_gl);
+    Unique_handle vbo(vbo_gl, GL_array_deleter {glDeleteBuffers});
+    glBindBuffer(GL_ARRAY_BUFFER, vbo.get());
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizei>(vertices.size() * sizeof(vertices[0])),
+                 vertices.data(),
+                 GL_STATIC_DRAW);
+
+    GLuint ibo_gl {};
+    glGenBuffers(1, &ibo_gl);
+    Unique_handle ibo(ibo_gl, GL_array_deleter {glDeleteBuffers});
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo.get());
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+                 static_cast<GLsizei>(indices.size() * sizeof(indices[0])),
+                 indices.data(),
+                 GL_STATIC_DRAW);
+
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vec3f), 0);
+
+    glBindVertexArray(0);
+
+    return std::tuple {
+        std::move(vao), std::move(vbo), std::move(ibo), indices.size()};
 }
 
 [[nodiscard]] auto load_orthophoto(const char *file_path)
@@ -325,12 +353,12 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
     }
 
     // Local XY -> normalized texture coordinates
-    const vec3 uv_row0 {static_cast<float>(inv_gt[1] / width),
-                        static_cast<float>(inv_gt[2] / width),
-                        0.0f};
-    const vec3 uv_row1 {static_cast<float>(inv_gt[4] / height),
-                        static_cast<float>(inv_gt[5] / height),
-                        1.0f};
+    const vec3f uv_row0 {static_cast<float>(inv_gt[1] / width),
+                         static_cast<float>(inv_gt[2] / width),
+                         0.0f};
+    const vec3f uv_row1 {static_cast<float>(inv_gt[4] / height),
+                         static_cast<float>(inv_gt[5] / height),
+                         1.0f};
 
     // Identify the RGB bands
     int bands[3] {};
@@ -415,7 +443,7 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
 
 [[nodiscard]] auto load_buildings_layer(GDALDataset &dataset,
                                         const char *name,
-                                        std::vector<vec3> &vertices,
+                                        std::vector<vec3f> &vertices,
                                         double offset_x,
                                         double offset_y,
                                         double offset_z)
@@ -522,7 +550,7 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
     const auto offset_y = bounds.MinY;
     double offset_z {0.0};
 
-    std::vector<vec3> vertices;
+    std::vector<vec3f> vertices;
 #if 1
     load_buildings_layer(
         *dataset, "Wall", vertices, offset_x, offset_y, offset_z);
@@ -547,96 +575,17 @@ void write_vertex_buffer_file(const std::filesystem::path &path,
     Unique_handle vbo(vbo_gl, GL_array_deleter {glDeleteBuffers});
     glBindBuffer(GL_ARRAY_BUFFER, vbo.get());
     glBufferData(GL_ARRAY_BUFFER,
-                 static_cast<GLsizei>(vertices.size() * sizeof(vec3)),
+                 static_cast<GLsizei>(vertices.size() * sizeof(vec3f)),
                  vertices.data(),
                  GL_STATIC_DRAW);
 
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vec3), 0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vec3f), 0);
 
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
     return std::tuple {std::move(vao), std::move(vbo), vertices.size()};
-}
-
-[[nodiscard]] auto load_height_field(const char *file_path)
-{
-    const GDALDatasetUniquePtr dataset {
-        GDALDataset::Open(file_path, GDAL_OF_RASTER | GDAL_OF_READONLY)};
-    if (!dataset)
-    {
-        throw std::runtime_error("Could not open height field");
-    }
-
-    const auto nx = static_cast<std::uint32_t>(dataset->GetRasterXSize());
-    const auto ny = static_cast<std::uint32_t>(dataset->GetRasterYSize());
-
-    double gt[6] {};
-    if (dataset->GetGeoTransform(gt) != CE_None)
-    {
-        throw std::runtime_error("Could not retrieve geotransform");
-    }
-
-    auto *const band = dataset->GetRasterBand(1);
-    if (!band)
-    {
-        throw std::runtime_error("Missing elevation band");
-    }
-
-    std::vector<vec3> vertices(static_cast<std::size_t>(nx * ny));
-
-    // Read elevations into the z components
-    if (band->RasterIO(GF_Read,
-                       0,
-                       0,
-                       static_cast<int>(nx),
-                       static_cast<int>(ny),
-                       &vertices.front().z,
-                       static_cast<int>(nx),
-                       static_cast<int>(ny),
-                       GDT_Float32,
-                       sizeof(vec3),
-                       static_cast<GSpacing>(nx) * sizeof(vec3),
-                       nullptr) != CE_None)
-    {
-        throw std::runtime_error("Could not read elevations");
-    }
-
-    const auto scale = static_cast<float>(band->GetScale());
-    const auto offset = static_cast<float>(band->GetOffset());
-
-    int has_nodata {};
-    const auto nodata = static_cast<float>(band->GetNoDataValue(&has_nodata));
-
-    float min_z {std::numeric_limits<float>::infinity()};
-    for (auto &vertex : vertices)
-    {
-        if (!std::isfinite(vertex.z) || (has_nodata && vertex.z == nodata))
-        {
-            throw std::runtime_error("Invalid elevation sample");
-        }
-
-        vertex.z = static_cast<float>(vertex.z * scale + offset);
-        min_z = std::min(min_z, vertex.z);
-    }
-
-    const auto dx = static_cast<float>(gt[1]);
-    const auto dy = static_cast<float>(-gt[5]);
-    for (std::uint32_t y {0}; y < ny; ++y)
-    {
-        const auto py = (static_cast<float>(ny - y) - 0.5f) * dy;
-
-        for (std::uint32_t x {0}; x < nx; ++x)
-        {
-            auto &vertex = vertices[y * nx + x];
-            vertex.x = (static_cast<float>(x) + 0.5f) * dx;
-            vertex.y = py;
-            vertex.z -= min_z;
-        }
-    }
-
-    return std::tuple {std::move(vertices), nx, ny};
 }
 
 [[nodiscard]] auto create_shader(GLenum type, const char *source)
@@ -699,96 +648,19 @@ create_program(const std::filesystem::path &vertex_shader_path,
     return create_program(vertex_shader.get(), fragment_shader.get());
 }
 
-[[nodiscard]] auto
-create_vertex_and_index_buffers(std::span<const vec3> vertices,
-                                std::span<const std::uint32_t> indices)
-{
-    GLuint vao_gl {};
-    glGenVertexArrays(1, &vao_gl);
-    Unique_handle vao(vao_gl, GL_array_deleter {glDeleteVertexArrays});
-    glBindVertexArray(vao.get());
-
-    GLuint vbo_gl {};
-    glGenBuffers(1, &vbo_gl);
-    Unique_handle vbo(vbo_gl, GL_array_deleter {glDeleteBuffers});
-    glBindBuffer(GL_ARRAY_BUFFER, vbo.get());
-    glBufferData(GL_ARRAY_BUFFER,
-                 static_cast<GLsizei>(vertices.size_bytes()),
-                 vertices.data(),
-                 GL_STATIC_DRAW);
-
-    GLuint ibo_gl {};
-    glGenBuffers(1, &ibo_gl);
-    Unique_handle ibo(ibo_gl, GL_array_deleter {glDeleteBuffers});
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo.get());
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER,
-                 static_cast<GLsizei>(indices.size_bytes()),
-                 indices.data(),
-                 GL_STATIC_DRAW);
-
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vec3), 0);
-
-    return std::tuple {std::move(vao), std::move(vbo), std::move(ibo)};
-}
-
-[[nodiscard]] auto create_vertex_buffer(std::span<const Vertex> vertices)
-{
-    GLuint vao_gl {};
-    glGenVertexArrays(1, &vao_gl);
-    Unique_handle vao(vao_gl, GL_array_deleter {glDeleteVertexArrays});
-    glBindVertexArray(vao.get());
-
-    GLuint vbo_gl {};
-    glGenBuffers(1, &vbo_gl);
-    Unique_handle vbo(vbo_gl, GL_array_deleter {glDeleteBuffers});
-    glBindBuffer(GL_ARRAY_BUFFER, vbo.get());
-    glBufferData(GL_ARRAY_BUFFER,
-                 static_cast<GLsizei>(vertices.size_bytes()),
-                 vertices.data(),
-                 GL_STATIC_DRAW);
-
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(
-        0,
-        3,
-        GL_FLOAT,
-        GL_FALSE,
-        sizeof(Vertex),
-        reinterpret_cast<const void *>(offsetof(Vertex, position)));
-
-    glEnableVertexAttribArray(1);
-    glVertexAttribIPointer(
-        1,
-        1,
-        GL_UNSIGNED_SHORT,
-        sizeof(Vertex),
-        reinterpret_cast<const void *>(offsetof(Vertex, intensity)));
-
-    glEnableVertexAttribArray(2);
-    glVertexAttribIPointer(
-        2,
-        1,
-        GL_UNSIGNED_BYTE,
-        sizeof(Vertex),
-        reinterpret_cast<const void *>(offsetof(Vertex, classification)));
-
-    return std::tuple {std::move(vao), std::move(vbo)};
-}
-
-[[nodiscard]] vec3 camera_forward(float yaw, float pitch) noexcept
+[[nodiscard]] vec3f camera_forward(float yaw, float pitch) noexcept
 {
     const auto cos_pitch = std::cos(pitch);
-    return normalize(vec3 {
+    return normalize(vec3f {
         cos_pitch * std::cos(yaw), cos_pitch * std::sin(yaw), std::sin(pitch)});
 }
 
-[[nodiscard]] mat4 make_view_matrix(const vec3 &position,
-                                    const vec3 &forward) noexcept
+[[nodiscard]] mat4 make_view_matrix(const vec3f &position,
+                                    const vec3f &forward) noexcept
 {
     assert(std::abs(norm(forward) - 1.0f) < 1e-5f);
 
-    constexpr vec3 world_up {0.0f, 0.0f, 1.0f};
+    constexpr vec3f world_up {0.0f, 0.0f, 1.0f};
     const auto right = normalize(cross(forward, world_up));
     const auto up = cross(right, forward);
 
@@ -867,8 +739,8 @@ void update_camera(GLFWwindow *window, float delta_t, Camera &camera)
                               0.49f * std::numbers::pi_v<float>);
 
     const auto forward = camera_forward(camera.yaw, camera.pitch);
-    const auto forward_xy = normalize(vec3 {forward.x, forward.y, 0.0f});
-    const vec3 right {forward_xy.y, -forward_xy.x, 0.0f};
+    const auto forward_xy = normalize(vec3f {forward.x, forward.y, 0.0f});
+    const vec3f right {forward_xy.y, -forward_xy.x, 0.0f};
 
     const auto delta = camera.speed * delta_t;
 
@@ -939,49 +811,43 @@ void run_application()
     glDebugMessageCallback(&gl_debug_callback, nullptr);
 
 #define TILE           0
-#define POINT_CLOUD    0
 #define TERRAIN_HEIGHT 1
 
     constexpr std::array orthophoto_files {
         "swissimage-dop10_2023_2538-1152_0.1_2056.tif",
         "swissimage-dop10_2023_2537-1152_0.1_2056.tif",
         "swissimage-dop10_2023_2513-1160_0.1_2056.tif",
-        "swissimage-dop10_2023_2594-1114_0.1_2056.tif"};
+        "swissimage-dop10_2023_2594-1114_0.1_2056.tif",
+        "swissimage-dop10_2023_2549-1131_0.1_2056.tif"};
     constexpr auto orthophoto_file = orthophoto_files[TILE];
-#if POINT_CLOUD
-    constexpr std::array point_cloud_files {
-        "swisssurface3d_2025_2538-1152_2056_5728.copc.laz",
-        "swisssurface3d_2025_2537-1152_2056_5728.copc.laz",
-        "swisssurface3d_2024_2513-1160_2056_5728.copc.laz",
-        "swisssurface3d_2021_2594-1114_2056_5728.las"};
-    constexpr auto point_cloud_file = point_cloud_files[TILE];
-#elif TERRAIN_HEIGHT
+
+#if TERRAIN_HEIGHT
     constexpr std::array height_files {
         "swissalti3d_2021_2538-1152_0.5_2056_5728.tif",
         "swissalti3d_2021_2537-1152_0.5_2056_5728.tif",
         "swissalti3d_2021_2513-1160_0.5_2056_5728.tif",
-        "swissalti3d_2024_2594-1114_0.5_2056_5728.tif"};
+        "swissalti3d_2024_2594-1114_0.5_2056_5728.tif",
+        "swissalti3d_2024_2549-1131_0.5_2056_5728.tif"};
     constexpr auto height_file = height_files[TILE];
 #else
     constexpr std::array height_files {
         "swisssurface3d-raster_2025_2538-1152_0.5_2056_5728.tif",
         "swisssurface3d-raster_2025_2537-1152_0.5_2056_5728.tif",
         "swisssurface3d-raster_2024_2513-1160_0.5_2056_5728.tif",
-        "swisssurface3d-raster_2021_2594-1114_0.5_2056_5728.tif"};
+        "swisssurface3d-raster_2021_2594-1114_0.5_2056_5728.tif",
+        ""};
     constexpr auto height_file = height_files[TILE];
 #endif
 
     constexpr auto folder = "../../geo_data/";
 
     const auto program =
-#if POINT_CLOUD
-        create_program("shaders/point.vert", "shaders/point.frag");
-#else
         create_program("shaders/shader.vert", "shaders/shader.frag");
-#endif
     const auto loc_view = glGetUniformLocation(program.get(), "u_view");
     const auto loc_projection =
         glGetUniformLocation(program.get(), "u_projection");
+
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 
     glEnable(GL_PROGRAM_POINT_SIZE);
     glEnable(GL_BLEND);
@@ -993,6 +859,10 @@ void run_application()
     glClearDepth(0.0);
 
     GDALAllRegister();
+
+    const auto height_path = std::format("{}{}", folder, height_file);
+    const auto [vao, vbo, ibo, num_indices] =
+        load_height_field(height_path.c_str());
 
     const auto orthophoto_path = std::format("{}{}", folder, orthophoto_file);
     const auto [orthophoto, uv_row0, uv_row1] =
@@ -1020,67 +890,6 @@ void run_application()
         glGetUniformLocation(buildings_program.get(), "u_view");
     const auto loc_buildings_projection =
         glGetUniformLocation(buildings_program.get(), "u_projection");
-
-#if POINT_CLOUD
-
-    std::vector<Vertex> vertices;
-
-    const std::filesystem::path cached_vertices_file {
-        std::string {point_cloud_file} + ".bin"};
-    if (std::filesystem::exists(cached_vertices_file))
-    {
-        std::cout << std::format("Reading cached vertex buffer \"{}\"\n",
-                                 cached_vertices_file.string());
-        vertices = read_vertex_buffer_file(cached_vertices_file);
-    }
-    else
-    {
-        const auto copc_file =
-            "../../geo_data/" + std::string {point_cloud_file};
-        std::cout << std::format("Reading point cloud file \"{}\"\n",
-                                 copc_file);
-        vertices = read_point_cloud(copc_file.c_str());
-
-        std::cout << std::format("Writing cached vertex buffer to \"{}\"\n",
-                                 cached_vertices_file.string());
-        write_vertex_buffer_file(cached_vertices_file, vertices);
-    }
-
-    std::cout << "Loaded " << vertices.size() << " points, "
-              << (vertices.size() * sizeof(Vertex)) / 1'000'000 << " MB\n";
-
-    const auto [vao, vbo] = create_vertex_buffer(vertices);
-
-#else
-
-    const auto height_path = std::format("{}{}", folder, height_file);
-    const auto [vertices, nx, ny] = load_height_field(height_path.c_str());
-
-    std::vector<std::uint32_t> indices;
-    indices.reserve((nx - 1) * (ny - 1) * 6);
-    for (std::uint32_t y {0}; y < ny - 1; ++y)
-    {
-        for (std::uint32_t x {0}; x < nx - 1; ++x)
-        {
-            const auto tl = y * nx + x;
-            const auto tr = y * nx + x + 1;
-            const auto bl = (y + 1) * nx + x;
-            const auto br = (y + 1) * nx + x + 1;
-
-            indices.push_back(tl);
-            indices.push_back(bl);
-            indices.push_back(tr);
-
-            indices.push_back(tr);
-            indices.push_back(bl);
-            indices.push_back(br);
-        }
-    }
-
-    const auto [vao, vbo, ibo] =
-        create_vertex_and_index_buffers(vertices, indices);
-
-#endif
 
     if (glfwRawMouseMotionSupported())
     {
@@ -1161,7 +970,6 @@ void run_application()
         glfwGetFramebufferSize(window.get(), &width, &height);
         glViewport(0, 0, width, height);
 
-        glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         glUseProgram(program.get());
@@ -1177,15 +985,12 @@ void run_application()
         glUniformMatrix4fv(loc_projection, 1, GL_FALSE, projection_matrix.m);
 
         glBindVertexArray(vao.get());
-#if POINT_CLOUD
-        glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(vertices.size()));
-#else
         glDrawElements(GL_TRIANGLES,
-                       static_cast<GLsizei>(indices.size()),
+                       static_cast<GLsizei>(num_indices),
                        GL_UNSIGNED_INT,
                        nullptr);
-#endif
 
+#if 1
         glUseProgram(buildings_program.get());
         glUniformMatrix4fv(loc_buildings_view, 1, GL_FALSE, view_matrix.m);
         glUniformMatrix4fv(
@@ -1193,6 +998,7 @@ void run_application()
         glBindVertexArray(buildings_vao.get());
         glDrawArrays(
             GL_TRIANGLES, 0, static_cast<GLsizei>(buildings_vertex_count));
+#endif
 
         glfwSwapBuffers(window.get());
 
