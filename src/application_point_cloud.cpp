@@ -102,7 +102,7 @@ struct GL_array_deleter
     }
 };
 
-struct mat4
+struct mat4f
 {
     float m[16];
 };
@@ -403,8 +403,8 @@ create_program(const std::filesystem::path &vertex_shader_path,
         cos_pitch * std::cos(yaw), cos_pitch * std::sin(yaw), std::sin(pitch)});
 }
 
-[[nodiscard]] mat4 make_view_matrix(const vec3f &position,
-                                    const vec3f &forward) noexcept
+[[nodiscard]] mat4f make_view_matrix(const vec3f &position,
+                                     const vec3f &forward) noexcept
 {
     assert(std::abs(norm(forward) - 1.0f) < 1e-5f);
 
@@ -412,7 +412,7 @@ create_program(const std::filesystem::path &vertex_shader_path,
     const auto right = normalize(cross(forward, world_up));
     const auto up = cross(right, forward);
 
-    mat4 result {};
+    mat4f result {};
 
     result.m[0] = right.x;
     result.m[1] = up.x;
@@ -437,13 +437,13 @@ create_program(const std::filesystem::path &vertex_shader_path,
     return result;
 }
 
-[[nodiscard]] mat4 make_perspective_matrix(float vertical_fov,
-                                           float aspect_ratio,
-                                           float near_plane) noexcept
+[[nodiscard]] mat4f make_perspective_matrix(float vertical_fov,
+                                            float aspect_ratio,
+                                            float near_plane) noexcept
 {
     const auto f = 1.0f / std::tan(vertical_fov * 0.5f);
 
-    mat4 result {};
+    mat4f result {};
 
     result.m[0] = f / aspect_ratio;
     result.m[1] = 0.0f;

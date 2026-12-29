@@ -40,7 +40,6 @@ namespace
     X(PFNGLLINKPROGRAMPROC, glLinkProgram)                                     \
     X(PFNGLGETPROGRAMIVPROC, glGetProgramiv)                                   \
     X(PFNGLGETPROGRAMINFOLOGPROC, glGetProgramInfoLog)                         \
-    X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation)                       \
     X(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays)                             \
     X(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays)                       \
     X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray)                             \
@@ -55,6 +54,11 @@ namespace
     X(PFNGLCLEARCOLORPROC, glClearColor)                                       \
     X(PFNGLCLEARPROC, glClear)                                                 \
     X(PFNGLUSEPROGRAMPROC, glUseProgram)                                       \
+    X(PFNGLPROGRAMUNIFORM3FPROC, glProgramUniform3f)                           \
+    X(PFNGLUNIFORM3FPROC, glUniform3f)                                         \
+    X(PFNGLUNIFORM2IPROC, glUniform2i)                                         \
+    X(PFNGLUNIFORM3IPROC, glUniform3i)                                         \
+    X(PFNGLUNIFORMMATRIX3FVPROC, glUniformMatrix3fv)                           \
     X(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv)                           \
     X(PFNGLDRAWARRAYSPROC, glDrawArrays)                                       \
     X(PFNGLDRAWELEMENTSPROC, glDrawElements)                                   \
@@ -69,7 +73,6 @@ namespace
     X(PFNGLBINDTEXTUREUNITPROC, glBindTextureUnit)                             \
     X(PFNGLPIXELSTOREIPROC, glPixelStorei)                                     \
     X(PFNGLGETINTEGERVPROC, glGetIntegerv)                                     \
-    X(PFNGLPROGRAMUNIFORM3FPROC, glProgramUniform3f)                           \
     X(PFNGLCLIPCONTROLPROC, glClipControl)                                     \
     X(PFNGLDEPTHFUNCPROC, glDepthFunc)                                         \
     X(PFNGLCLEARDEPTHPROC, glClearDepth)
@@ -96,26 +99,29 @@ struct GL_array_deleter
     }
 };
 
-struct mat4
+struct mat3f
+{
+    float m[9];
+};
+
+struct mat4f
 {
     float m[16];
 };
 
 struct Camera
 {
-    vec3f position;
+    vec3d position; // Absolute LV95 meters
+    vec3i origin;   // Absolute LV95 meters
+    vec3f offset;   // LV95 meters relative to origin
+    mat3f world_to_camera_rotation;
+    mat4f perspective_projection;
     float yaw;
     float pitch;
     float sensitivity;
     float speed;
     double last_mouse_x;
     double last_mouse_y;
-};
-
-struct Tile
-{
-    vec2i origin; // Absolute LV95 meters
-    vec2i extent; // LV95 meters
 };
 
 void glfw_error_callback(int error, const char *description)
@@ -655,47 +661,44 @@ create_program(const std::filesystem::path &vertex_shader_path,
         cos_pitch * std::cos(yaw), cos_pitch * std::sin(yaw), std::sin(pitch)});
 }
 
-[[nodiscard]] mat4 make_view_matrix(const vec3f &position,
-                                    const vec3f &forward) noexcept
+[[nodiscard]] mat3f make_view_rotation(const vec3f &forward) noexcept
 {
-    assert(std::abs(norm(forward) - 1.0f) < 1e-5f);
+    // FIXME: this is correct as long as we disallow looking straight down or
+    // straight up, but we should be doing this differently: whenever we need to
+    // recompute the view, we should do so based on the old one (and not just
+    // the forward vector), such that we avoid any problems with the
+    // singularities. That would then have to be more tightly coupled to the
+    // pitch/yaw representation from the control inputs. Or we might want to use
+    // quaternions?
 
     constexpr vec3f world_up {0.0f, 0.0f, 1.0f};
     const auto right = normalize(cross(forward, world_up));
     const auto up = cross(right, forward);
 
-    mat4 result {};
+    mat3f result {};
 
     result.m[0] = right.x;
     result.m[1] = up.x;
     result.m[2] = -forward.x;
-    result.m[3] = 0.0f;
 
-    result.m[4] = right.y;
-    result.m[5] = up.y;
-    result.m[6] = -forward.y;
-    result.m[7] = 0.0f;
+    result.m[3] = right.y;
+    result.m[4] = up.y;
+    result.m[5] = -forward.y;
 
-    result.m[8] = right.z;
-    result.m[9] = up.z;
-    result.m[10] = -forward.z;
-    result.m[11] = 0.0f;
-
-    result.m[12] = -dot(right, position);
-    result.m[13] = -dot(up, position);
-    result.m[14] = dot(forward, position);
-    result.m[15] = 1.0f;
+    result.m[6] = right.z;
+    result.m[7] = up.z;
+    result.m[8] = -forward.z;
 
     return result;
 }
 
-[[nodiscard]] mat4 make_perspective_matrix(float vertical_fov,
-                                           float aspect_ratio,
-                                           float near_plane) noexcept
+[[nodiscard]] mat4f make_perspective_matrix(float vertical_fov,
+                                            float aspect_ratio,
+                                            float near_plane) noexcept
 {
     const auto f = 1.0f / std::tan(vertical_fov * 0.5f);
 
-    mat4 result {};
+    mat4f result {};
 
     result.m[0] = f / aspect_ratio;
     result.m[1] = 0.0f;
@@ -722,6 +725,8 @@ create_program(const std::filesystem::path &vertex_shader_path,
 
 void update_camera(GLFWwindow *window, float delta_t, Camera &camera)
 {
+    // FIXME: this must be completely changed
+
     double mouse_x {};
     double mouse_y {};
     glfwGetCursorPos(window, &mouse_x, &mouse_y);
@@ -738,11 +743,12 @@ void update_camera(GLFWwindow *window, float delta_t, Camera &camera)
                               -0.49f * std::numbers::pi_v<float>,
                               0.49f * std::numbers::pi_v<float>);
 
-    const auto forward = camera_forward(camera.yaw, camera.pitch);
-    const auto forward_xy = normalize(vec3f {forward.x, forward.y, 0.0f});
-    const vec3f right {forward_xy.y, -forward_xy.x, 0.0f};
+    const auto forward =
+        static_cast<vec3d>(camera_forward(camera.yaw, camera.pitch));
+    const auto forward_xy = normalize(vec3d {forward.x, forward.y, 0.0});
+    const vec3d right {forward_xy.y, -forward_xy.x, 0.0};
 
-    const auto delta = camera.speed * delta_t;
+    const auto delta = static_cast<double>(camera.speed * delta_t);
 
     // FIXME: to have a uniformly correct speed, movement controls should first
     // orient the velocity vector, then only update position as the last step.
@@ -843,9 +849,6 @@ void run_application()
 
     const auto program =
         create_program("shaders/shader.vert", "shaders/shader.frag");
-    const auto loc_view = glGetUniformLocation(program.get(), "u_view");
-    const auto loc_projection =
-        glGetUniformLocation(program.get(), "u_projection");
 
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 
@@ -869,16 +872,8 @@ void run_application()
         load_orthophoto(orthophoto_path.c_str());
 
     glBindTextureUnit(0, orthophoto.get());
-    glProgramUniform3f(program.get(),
-                       glGetUniformLocation(program.get(), "u_uv_row0"),
-                       uv_row0.x,
-                       uv_row0.y,
-                       uv_row0.z);
-    glProgramUniform3f(program.get(),
-                       glGetUniformLocation(program.get(), "u_uv_row1"),
-                       uv_row1.x,
-                       uv_row1.y,
-                       uv_row1.z);
+    glProgramUniform3f(program.get(), 5, uv_row0.x, uv_row0.y, uv_row0.z);
+    glProgramUniform3f(program.get(), 6, uv_row1.x, uv_row1.y, uv_row1.z);
 
     const auto buildings_path =
         std::format("{}{}", folder, "swissBUILDINGS3D_3-0_1243-14.gdb");
@@ -886,10 +881,6 @@ void run_application()
         load_buildings(buildings_path.c_str());
     const auto buildings_program =
         create_program("shaders/buildings.vert", "shaders/buildings.frag");
-    const auto loc_buildings_view =
-        glGetUniformLocation(buildings_program.get(), "u_view");
-    const auto loc_buildings_projection =
-        glGetUniformLocation(buildings_program.get(), "u_projection");
 
     if (glfwRawMouseMotionSupported())
     {
@@ -899,7 +890,11 @@ void run_application()
     double mouse_x {};
     double mouse_y {};
     glfwGetCursorPos(window.get(), &mouse_x, &mouse_y);
-    Camera camera {.position = {0.0f, 0.0f, 30.0f},
+    Camera camera {.position = {3e6, 0.0, 500.0},
+                   .origin = {},
+                   .offset = {},
+                   .world_to_camera_rotation = {},
+                   .perspective_projection = {},
                    .yaw = 0.0f,
                    .pitch = 0.0f,
                    .sensitivity = 0.005f,
@@ -974,15 +969,23 @@ void run_application()
 
         glUseProgram(program.get());
 
-        const auto view_matrix = make_view_matrix(
-            camera.position, camera_forward(camera.yaw, camera.pitch));
-        const auto projection_matrix = make_perspective_matrix(
+        const auto camera_origin = floor(camera.position);
+        camera.origin = static_cast<vec3i>(camera_origin);
+        camera.offset = static_cast<vec3f>(camera.position - camera_origin);
+        camera.world_to_camera_rotation =
+            make_view_rotation(camera_forward(camera.yaw, camera.pitch));
+        camera.perspective_projection = make_perspective_matrix(
             90.0f / 180.0f * std::numbers::pi_v<float>,
             static_cast<float>(width) / static_cast<float>(height),
             0.01f);
 
-        glUniformMatrix4fv(loc_view, 1, GL_FALSE, view_matrix.m);
-        glUniformMatrix4fv(loc_projection, 1, GL_FALSE, projection_matrix.m);
+        glUniform3i(0, camera.origin.x, camera.origin.y, camera.origin.z);
+        glUniform3f(1, camera.offset.x, camera.offset.y, camera.offset.z);
+        glUniformMatrix3fv(2, 1, GL_FALSE, camera.world_to_camera_rotation.m);
+        glUniformMatrix4fv(3, 1, GL_FALSE, camera.perspective_projection.m);
+
+        const vec2i tile_origin {3'000'000, 0};
+        glUniform2i(4, tile_origin.x, tile_origin.y);
 
         glBindVertexArray(vao.get());
         glDrawElements(GL_TRIANGLES,
@@ -992,9 +995,15 @@ void run_application()
 
 #if 1
         glUseProgram(buildings_program.get());
-        glUniformMatrix4fv(loc_buildings_view, 1, GL_FALSE, view_matrix.m);
-        glUniformMatrix4fv(
-            loc_buildings_projection, 1, GL_FALSE, projection_matrix.m);
+
+        glUniform3i(0, camera.origin.x, camera.origin.y, camera.origin.z);
+        glUniform3f(1, camera.offset.x, camera.offset.y, camera.offset.z);
+        glUniformMatrix3fv(2, 1, GL_FALSE, camera.world_to_camera_rotation.m);
+        glUniformMatrix4fv(3, 1, GL_FALSE, camera.perspective_projection.m);
+
+        // FIXME: this still does not make buildings and terrain coincide
+        glUniform2i(4, tile_origin.x, tile_origin.y);
+
         glBindVertexArray(buildings_vao.get());
         glDrawArrays(
             GL_TRIANGLES, 0, static_cast<GLsizei>(buildings_vertex_count));
