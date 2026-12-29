@@ -12,12 +12,14 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iostream>
 #include <numbers>
 #include <print>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -262,9 +264,12 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
 
     const auto scale = static_cast<float>(band->GetScale());
     const auto offset = static_cast<float>(band->GetOffset());
+    float min_z {std::numeric_limits<float>::max()};
     for (auto &vertex : vertices)
     {
         vertex.z = vertex.z * scale + offset;
+        if (vertex.z < min_z)
+            min_z = vertex.z;
     }
 
     const auto dx = static_cast<float>(gt[1]);
@@ -332,7 +337,7 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
     glBindVertexArray(0);
 
     return std::tuple {
-        std::move(vao), std::move(vbo), std::move(ibo), indices.size()};
+        std::move(vao), std::move(vbo), std::move(ibo), indices.size(), min_z};
 }
 
 [[nodiscard]] auto load_orthophoto(const char *file_path)
@@ -354,12 +359,14 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
     const auto height = dataset->GetRasterYSize();
 
     // FIXME: the texture coordinate mapping could be either:
-    // - simplified: if we know the geometry and orthophoto coincide exactly,
+    // - simplified: if we know the geometry and orthophoto coincide
+    // exactly,
     //   the whole uv transformation simplifies and we don't need the
     //   geotransform
-    // - made correct for more diverse files: currently, the origin shift of the
-    //   geometry and orthophoto are assumed to coincide, and we would probably
-    //   need to consider scaling too
+    // - made correct for more diverse files: currently, the origin shift of
+    // the
+    //   geometry and orthophoto are assumed to coincide, and we would
+    //   probably need to consider scaling too
 
     // Affine geographic transformation and its inverse
     double gt[6] {};
@@ -499,8 +506,8 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
 
                 const auto *const ring = polygon->getExteriorRing();
                 // A polygon with an exterior ring of 4 points and without
-                // interior holes is just a triangle (the starting point of the
-                // ring is also included at the end)
+                // interior holes is just a triangle (the starting point of
+                // the ring is also included at the end)
                 if (ring->getNumPoints() != 4 ||
                     polygon->getNumInteriorRings() != 0)
                 {
@@ -671,13 +678,13 @@ create_program(const std::filesystem::path &vertex_shader_path,
 
 [[nodiscard]] mat3f make_view_rotation(const vec3f &forward) noexcept
 {
-    // FIXME: this is correct as long as we disallow looking straight down or
-    // straight up, but we should be doing this differently: whenever we need to
-    // recompute the view, we should do so based on the old one (and not just
-    // the forward vector), such that we avoid any problems with the
-    // singularities. That would then have to be more tightly coupled to the
-    // pitch/yaw representation from the control inputs. Or we might want to use
-    // quaternions?
+    // FIXME: this is correct as long as we disallow looking straight down
+    // or straight up, but we should be doing this differently: whenever we
+    // need to recompute the view, we should do so based on the old one (and
+    // not just the forward vector), such that we avoid any problems with
+    // the singularities. That would then have to be more tightly coupled to
+    // the pitch/yaw representation from the control inputs. Or we might
+    // want to use quaternions?
 
     constexpr vec3f world_up {0.0f, 0.0f, 1.0f};
     const auto right = normalize(cross(forward, world_up));
@@ -758,8 +765,9 @@ void update_camera(GLFWwindow *window, float delta_t, Camera &camera)
 
     const auto delta = static_cast<double>(camera.speed * delta_t);
 
-    // FIXME: to have a uniformly correct speed, movement controls should first
-    // orient the velocity vector, then only update position as the last step.
+    // FIXME: to have a uniformly correct speed, movement controls should
+    // first orient the velocity vector, then only update position as the
+    // last step.
 
     if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
     {
@@ -824,7 +832,13 @@ void run_application()
     glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
     glDebugMessageCallback(&gl_debug_callback, nullptr);
 
-    const vec2d query_point {2538'345.0, 1152'678.0};
+#define TILE           0
+#define TERRAIN_HEIGHT 1
+
+    const auto query_point = std::array {vec2d {2538000.0, 1152000.0},
+                                         vec2d {2513000.0, 1160000.0},
+                                         vec2d {2549000.0, 1131000.0},
+                                         vec2d {2594000.0, 1114000.0}}[TILE];
     const auto origin_1km = tile_origin_1km(query_point);
     const auto origin_buildings = tile_origin_buildings(query_point);
 
@@ -833,36 +847,38 @@ void run_application()
     std::println(
         "  building tile [{}, {}]", origin_buildings.x, origin_buildings.y);
 
-#define TILE           0
-#define TERRAIN_HEIGHT 1
+    const std::filesystem::path folder("../../geo_data");
+    const std::vector paths(
+        std::from_range,
+        std::filesystem::directory_iterator(folder) |
+            std::views::transform(&std::filesystem::directory_entry::path));
 
-    constexpr std::array orthophoto_files {
-        "swissimage-dop10_2023_2538-1152_0.1_2056.tif",
-        "swissimage-dop10_2023_2537-1152_0.1_2056.tif",
-        "swissimage-dop10_2023_2513-1160_0.1_2056.tif",
-        "swissimage-dop10_2023_2594-1114_0.1_2056.tif",
-        "swissimage-dop10_2023_2549-1131_0.1_2056.tif"};
-    constexpr auto orthophoto_file = orthophoto_files[TILE];
+    const auto find_file = [&paths](const char *name, const vec2i &tile)
+    {
+        const auto it = std::ranges::find_if(
+            paths,
+            [name, &tile](const std::filesystem::path &path)
+            {
+                const auto path_str = path.string();
+                return path_str.contains(name) &&
+                       path_str.contains(std::format(
+                           "{:4}-{:4}", tile.x / 1000, tile.y / 1000));
+            });
 
-#if TERRAIN_HEIGHT
-    constexpr std::array height_files {
-        "swissalti3d_2021_2538-1152_0.5_2056_5728.tif",
-        "swissalti3d_2021_2537-1152_0.5_2056_5728.tif",
-        "swissalti3d_2021_2513-1160_0.5_2056_5728.tif",
-        "swissalti3d_2024_2594-1114_0.5_2056_5728.tif",
-        "swissalti3d_2024_2549-1131_0.5_2056_5728.tif"};
-    constexpr auto height_file = height_files[TILE];
+        if (it == std::ranges::end(paths))
+        {
+            throw std::runtime_error(std::format(
+                "Failed to find {} tile [{}, {}]", name, tile.x, tile.y));
+        }
+        return *it;
+    };
+
+    const auto orthophoto_file = find_file("swissimage", origin_1km);
+#ifdef TERRAIN_HEIGHT
+    const auto height_file = find_file("swissalti3d", origin_1km);
 #else
-    constexpr std::array height_files {
-        "swisssurface3d-raster_2025_2538-1152_0.5_2056_5728.tif",
-        "swisssurface3d-raster_2025_2537-1152_0.5_2056_5728.tif",
-        "swisssurface3d-raster_2024_2513-1160_0.5_2056_5728.tif",
-        "swisssurface3d-raster_2021_2594-1114_0.5_2056_5728.tif",
-        ""};
-    constexpr auto height_file = height_files[TILE];
+    const auto height_file = find_file("swissurface3d-raster", origin_1km);
 #endif
-
-    constexpr auto folder = "../../geo_data/";
 
     const auto program =
         create_program("shaders/shader.vert", "shaders/shader.frag");
@@ -880,24 +896,22 @@ void run_application()
 
     GDALAllRegister();
 
-    const auto height_path = std::format("{}{}", folder, height_file);
-    const auto [vao, vbo, ibo, num_indices] =
-        load_height_field(height_path.c_str());
+    const auto [vao, vbo, ibo, num_indices, min_z] =
+        load_height_field(height_file.string().c_str());
 
-    const auto orthophoto_path = std::format("{}{}", folder, orthophoto_file);
     const auto [orthophoto, uv_row0, uv_row1] =
-        load_orthophoto(orthophoto_path.c_str());
+        load_orthophoto(orthophoto_file.string().c_str());
 
     glBindTextureUnit(0, orthophoto.get());
     glProgramUniform3f(program.get(), 5, uv_row0.x, uv_row0.y, uv_row0.z);
     glProgramUniform3f(program.get(), 6, uv_row1.x, uv_row1.y, uv_row1.z);
 
-    const auto buildings_path =
-        std::format("{}{}", folder, "SWISSBUILDINGS3D_3_0.gdb");
     const auto bounds_min = static_cast<vec2d>(origin_1km);
     const auto bounds_max = bounds_min + vec2d {1000.0, 1000.0};
     const auto [buildings_vao, buildings_vbo, buildings_vertex_count] =
-        load_buildings(buildings_path.c_str(), bounds_min, bounds_max);
+        load_buildings((folder / "SWISSBUILDINGS3D_3_0.gdb").string().c_str(),
+                       bounds_min,
+                       bounds_max);
     const auto buildings_program =
         create_program("shaders/buildings.vert", "shaders/buildings.frag");
 
@@ -909,15 +923,17 @@ void run_application()
     double mouse_x {};
     double mouse_y {};
     glfwGetCursorPos(window.get(), &mouse_x, &mouse_y);
-    Camera camera {.position = {3e6, 0.0, 500.0},
+    Camera camera {.position = {query_point.x,
+                                query_point.y,
+                                static_cast<double>(min_z) + 200.0},
                    .origin = {},
                    .offset = {},
                    .world_to_camera_rotation = {},
                    .perspective_projection = {},
-                   .yaw = 0.0f,
+                   .yaw = std::numbers::pi_v<float> * 0.25f,
                    .pitch = 0.0f,
                    .sensitivity = 0.005f,
-                   .speed = 8.0f,
+                   .speed = 32.0f,
                    .last_mouse_x = mouse_x,
                    .last_mouse_y = mouse_y};
 
@@ -1003,8 +1019,7 @@ void run_application()
         glUniformMatrix3fv(2, 1, GL_FALSE, camera.world_to_camera_rotation.m);
         glUniformMatrix4fv(3, 1, GL_FALSE, camera.perspective_projection.m);
 
-        const vec2i tile_origin {3'000'000, 0};
-        glUniform2i(4, tile_origin.x, tile_origin.y);
+        glUniform2i(4, origin_1km.x, origin_1km.y);
 
         glBindVertexArray(vao.get());
         glDrawElements(GL_TRIANGLES,
@@ -1020,8 +1035,7 @@ void run_application()
         glUniformMatrix3fv(2, 1, GL_FALSE, camera.world_to_camera_rotation.m);
         glUniformMatrix4fv(3, 1, GL_FALSE, camera.perspective_projection.m);
 
-        // FIXME: this still does not make buildings and terrain coincide
-        glUniform2i(4, tile_origin.x, tile_origin.y);
+        glUniform2i(4, origin_1km.x, origin_1km.y);
 
         glBindVertexArray(buildings_vao.get());
         glDrawArrays(
