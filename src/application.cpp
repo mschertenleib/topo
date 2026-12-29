@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <numbers>
+#include <print>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -156,6 +157,20 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
     std::cerr << message << '\n';
 }
 
+[[nodiscard]] vec2i tile_origin_1km(const vec2d &p) noexcept
+{
+    return static_cast<vec2i>(floor(p / 1000.0)) * 1000;
+}
+
+[[nodiscard]] vec2i tile_origin_buildings(const vec2d &p) noexcept
+{
+    constexpr vec2i size {4375, 3000};
+    constexpr vec2i origin {2536875, 1152000};
+    return origin + static_cast<vec2i>(floor((p - static_cast<vec2d>(origin)) /
+                                             static_cast<vec2d>(size))) *
+                        size;
+}
+
 [[nodiscard]] std::string read_file(const std::filesystem::path &path)
 {
     if (!std::filesystem::exists(path))
@@ -193,6 +208,12 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
 
 [[nodiscard]] auto load_height_field(const char *file_path)
 {
+    if (!std::filesystem::exists(file_path))
+    {
+        throw std::runtime_error(
+            std::format("File \"{}\" does not exist", file_path));
+    }
+
     const GDALDatasetUniquePtr dataset {
         GDALDataset::Open(file_path, GDAL_OF_RASTER | GDAL_OF_READONLY)};
     if (!dataset)
@@ -248,21 +269,6 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
 
     const auto dx = static_cast<float>(gt[1]);
     const auto dy = static_cast<float>(-gt[5]);
-
-    // FIXME, and actually this might be backwards: what we really want is
-    // simply a way to ask for a specific tile
-    vec2d spacing {gt[1], -gt[5]};
-    // gt[0] is min X (west), gt[3] is max Y (north)
-    vec2d min {gt[0], gt[3] + static_cast<double>(size_y) * gt[5]};
-    vec2d extent {size_x * gt[1], -static_cast<double>(size_y) * gt[5]};
-    std::cout << std::format("geotransform:\n  spacing = {{{}, {}}}\n  min = "
-                             "{{{}, {}}}\n  extent = {{{}, {}}}\n",
-                             spacing.x,
-                             spacing.y,
-                             min.x,
-                             min.y,
-                             extent.x,
-                             extent.y);
 
     for (std::uint32_t y {0}; y < size_y; ++y)
     {
@@ -331,6 +337,12 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
 
 [[nodiscard]] auto load_orthophoto(const char *file_path)
 {
+    if (!std::filesystem::exists(file_path))
+    {
+        throw std::runtime_error(
+            std::format("File \"{}\" does not exist", file_path));
+    }
+
     const GDALDatasetUniquePtr dataset(
         GDALDataset::Open(file_path, GDAL_OF_RASTER | GDAL_OF_READONLY));
     if (!dataset)
@@ -450,9 +462,8 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
 [[nodiscard]] auto load_buildings_layer(GDALDataset &dataset,
                                         const char *name,
                                         std::vector<vec3f> &vertices,
-                                        double offset_x,
-                                        double offset_y,
-                                        double offset_z)
+                                        const vec2d &bounds_min,
+                                        const vec2d &bounds_max)
 {
     auto *const layer = dataset.GetLayerByName(name);
     if (!layer)
@@ -465,6 +476,9 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
     std::uint32_t polygon_count {0};
     std::uint32_t tin_count {0};
     std::uint32_t triangle_count {0};
+
+    layer->SetSpatialFilterRect(
+        bounds_min.x, bounds_min.y, bounds_max.x, bounds_max.y);
 
     for (const auto &feature : *layer)
     {
@@ -495,9 +509,9 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
                 for (int i {0}; i < 3; ++i)
                 {
                     vertices.emplace_back(
-                        static_cast<float>(ring->getX(i) - offset_x),
-                        static_cast<float>(ring->getY(i) - offset_y),
-                        static_cast<float>(ring->getZ(i) - offset_z));
+                        static_cast<float>(ring->getX(i) - bounds_min.x),
+                        static_cast<float>(ring->getY(i) - bounds_min.y),
+                        static_cast<float>(ring->getZ(i)));
                 }
             }
             break;
@@ -514,9 +528,9 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
                 for (int i {0}; i < 3; ++i)
                 {
                     vertices.emplace_back(
-                        static_cast<float>(ring->getX(i) - offset_x),
-                        static_cast<float>(ring->getY(i) - offset_y),
-                        static_cast<float>(ring->getZ(i) - offset_z));
+                        static_cast<float>(ring->getX(i) - bounds_min.x),
+                        static_cast<float>(ring->getY(i) - bounds_min.y),
+                        static_cast<float>(ring->getZ(i)));
                 }
             }
             break;
@@ -524,6 +538,8 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
         default: throw std::runtime_error("Unexpected geometry type");
         }
     }
+
+    layer->SetSpatialFilter(nullptr);
 
     std::cout << std::format("Buildings layer \"{}\":\n", name)
               << std::format("  {} multipolygons, {} polygons\n",
@@ -533,8 +549,16 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
                      "  {} TINs, {} triangles\n", tin_count, triangle_count);
 }
 
-[[nodiscard]] auto load_buildings(const char *file_path)
+[[nodiscard]] auto load_buildings(const char *file_path,
+                                  const vec2d &bounds_min,
+                                  const vec2d &bounds_max)
 {
+    if (!std::filesystem::exists(file_path))
+    {
+        throw std::runtime_error(
+            std::format("File \"{}\" does not exist", file_path));
+    }
+
     const GDALDatasetUniquePtr dataset(
         GDALDataset::Open(file_path, GDAL_OF_VECTOR | GDAL_OF_READONLY));
     if (!dataset)
@@ -542,31 +566,15 @@ void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
         throw std::runtime_error("Failed to open geodatabase");
     }
 
-    OGREnvelope bounds {};
-    for (const char *name : {"Wall", "Roof"})
-    {
-        auto *const layer = dataset->GetLayerByName(name);
-        OGREnvelope extent {};
-        if (layer && layer->GetExtent(&extent) == OGRERR_NONE)
-        {
-            bounds.Merge(extent);
-        }
-    }
-    const auto offset_x = bounds.MinX;
-    const auto offset_y = bounds.MinY;
-    double offset_z {0.0};
-
     std::vector<vec3f> vertices;
 #if 1
-    load_buildings_layer(
-        *dataset, "Wall", vertices, offset_x, offset_y, offset_z);
-    load_buildings_layer(
-        *dataset, "Roof", vertices, offset_x, offset_y, offset_z);
+    load_buildings_layer(*dataset, "Wall", vertices, bounds_min, bounds_max);
+    load_buildings_layer(*dataset, "Roof", vertices, bounds_min, bounds_max);
 #else
     load_buildings_layer(
-        *dataset, "Roof_solid", vertices, offset_x, offset_y, offset_z);
+        *dataset, "Roof_solid", vertices, bounds_min, bounds_max);
     load_buildings_layer(
-        *dataset, "Building_solid", vertices, offset_x, offset_y, offset_z);
+        *dataset, "Building_solid", vertices, bounds_min, bounds_max);
 #endif
 
     std::cout << std::format("Total triangles: {}\n", vertices.size() / 3);
@@ -816,6 +824,15 @@ void run_application()
     glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
     glDebugMessageCallback(&gl_debug_callback, nullptr);
 
+    const vec2d query_point {2538'345.0, 1152'678.0};
+    const auto origin_1km = tile_origin_1km(query_point);
+    const auto origin_buildings = tile_origin_buildings(query_point);
+
+    std::println("Query point [{:.1f}, {:.1f}]", query_point.x, query_point.y);
+    std::println("  1km tile      [{}, {}]", origin_1km.x, origin_1km.y);
+    std::println(
+        "  building tile [{}, {}]", origin_buildings.x, origin_buildings.y);
+
 #define TILE           0
 #define TERRAIN_HEIGHT 1
 
@@ -876,9 +893,11 @@ void run_application()
     glProgramUniform3f(program.get(), 6, uv_row1.x, uv_row1.y, uv_row1.z);
 
     const auto buildings_path =
-        std::format("{}{}", folder, "swissBUILDINGS3D_3-0_1243-14.gdb");
+        std::format("{}{}", folder, "SWISSBUILDINGS3D_3_0.gdb");
+    const auto bounds_min = static_cast<vec2d>(origin_1km);
+    const auto bounds_max = bounds_min + vec2d {1000.0, 1000.0};
     const auto [buildings_vao, buildings_vbo, buildings_vertex_count] =
-        load_buildings(buildings_path.c_str());
+        load_buildings(buildings_path.c_str(), bounds_min, bounds_max);
     const auto buildings_program =
         create_program("shaders/buildings.vert", "shaders/buildings.frag");
 
